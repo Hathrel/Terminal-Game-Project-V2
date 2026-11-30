@@ -1,14 +1,26 @@
-from typing import Self
+from typing import Self, TypeVar
 from utils import Message_Enum
 from dataclasses import dataclass, field
 from .dialogue_events import *
 
+T = TypeVar("T", bound=DialogueContext)
+
 @dataclass
 class Dialogue_Courier:
-    message: Message_Enum
-    success_status: bool
-    context: list[DialogueContext] = field(default_factory=list)
+    context: dict[type[DialogueContext], DialogueContext] = field(
+    default_factory=dict
+    )
 
-    def add_context(self, context: DialogueContext) -> Self:
-        self.context.append(context)
+    def add_context(self, *contexts: DialogueContext) -> Self:
+        for context in contexts:
+            self.context[type(context)] = context
+
         return self
+
+    def get_context(self, context_type: type[T]) -> T | None:
+        context = self.context.get(context_type)
+
+        if isinstance(context, context_type):
+            return context
+
+        return None

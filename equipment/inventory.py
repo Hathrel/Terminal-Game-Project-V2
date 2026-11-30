@@ -1,10 +1,10 @@
 """Track carried items, equipped gear, and coin transactions."""
 
+from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext
 from ..entities import Armor, Weapon, Shield, Item
 from ..equipment import Fists
 from .armor_stand import ArmorStand
-from ..utils import Armor_Slot, BreakableItem
-from ..debugging import success_message_auto, failure_message_auto, generic_message_auto
+from ..utils import Armor_Slot, Inventory_Result
 from uuid import UUID
 
 class Inventory:
@@ -22,8 +22,8 @@ class Inventory:
         """Return the equipped weapon, defaulting to fists when unarmed."""
         return self._weapon
 
-    def __is_in_inventory(self, item: Item) -> bool:
-        if not isinstance(item, Item):
+    def __is_in_inventory(self, item: Item | None) -> bool:
+        if not isinstance(item, Item) or item is None:
             return False
         else:
             return item.id in self.inventory
@@ -41,19 +41,62 @@ class Inventory:
         """Display the contents of the footchest and its coin balance."""
         pass
 
-    def equip_armor(self, item: Shield|Armor|None, slot: Armor_Slot) -> bool:
+    def equip_armor(self, item: Item | None, slot: Armor_Slot) -> Dialogue_Courier:
         """Attempt to equip armor through the armor stand and return its result."""
-        pass
+        if not self.__is_item(item):
+            return Dialogue_Courier().add_context(
+                    InventoryContext(
+                        Inventory_Result.NOT_AN_ITEM,
+                        False,
+                        item))
 
-    def unequip_armor(self, slot: Armor_Slot) -> None:
+        assert isinstance(item, Item)
+
+        if not self.__is_in_inventory(item):
+            return Dialogue_Courier().add_context(
+                    InventoryContext(
+                        Inventory_Result.NOT_IN_INVENTORY,
+                        False,
+                        item))
+
+        result = self.armor.equip(item, slot)
+        context = result.get_context(ArmorContext)
+
+        assert context is not None
+
+        if context.success_status:
+            del self.inventory[item.id]
+            result.add_context(
+                    InventoryContext(
+                        Inventory_Result.ITEM_LEFT_INVENTORY,
+                        True
+                        )
+                    )
+
+        return result
+
+    def unequip_armor(self, slot: Armor_Slot) -> Dialogue_Courier:
         """Remove the item in the given slot and store it in the inventory if present."""
-        pass
+        result = self.armor.unequip(slot)
+        context = result.get_context(ArmorContext)
+
+        assert context is not None
+
+        if context.success_status:
+            assert isinstance(context.item, Item)
+
+            self.inventory[context.item.id] = context.item
+
+            result.add_context(
+                    InventoryContext(
+                        Inventory_Result.ITEM_ENTERED_INVENTORY,
+                        True))
+
+        return result
 
     def buy(self, item: Item) -> bool:
         """Buy a shallow copy of an item if its price is affordable."""
-        if self.money <= 0:
-            self.money = 0
-            generic_message_auto("Out of money")
+        pass
 
     def sell(self, item: Item) -> bool:
         """Sell the first carried item with the given name at a durability-adjusted price."""

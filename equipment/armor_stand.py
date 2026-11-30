@@ -1,5 +1,6 @@
 """Track equipped armor and handle changes to equipment slots."""
 from entities import Item, Armor, Shield
+from utils.enums.inventory_enum import Inventory_Result
 from .armor import (
     Helmet,
     Shoulders,
@@ -31,25 +32,44 @@ class ArmorStand:
     def __validate_armor(
         armor: Item | None,
         expected_type: type[Armor] | type[Shield],
-        current: Armor | Shield | None
-    ) -> Dialogue_Courier:
+        current: Armor | Shield | None,
+        slot: Armor_Slot
+    ) -> ArmorContext:
 
         if armor is None:
-            return Dialogue_Courier(Armor_Result.NO_ARMOR_SPECIFIED_EQUIP, False)
+            return ArmorContext(
+                Armor_Result.NO_ARMOR_SPECIFIED_EQUIP,
+                False, armor, slot
+            )
 
         if not isinstance(armor, (Armor, Shield)):
-            return Dialogue_Courier(Armor_Result.NOT_ARMOR, False)
+            return ArmorContext(
+                Armor_Result.NOT_ARMOR,
+                False, armor, slot
+            )
 
         if not isinstance(armor, expected_type):
-            return Dialogue_Courier(Armor_Result.WRONG_ARMOR_TYPE, False)
+            return ArmorContext(
+                Armor_Result.WRONG_ARMOR_TYPE,
+                False, armor, slot
+            )
 
         if current is not None:
-            return Dialogue_Courier(Armor_Result.ALREADY_WEARING, False)
+            return ArmorContext(
+                Armor_Result.ALREADY_WEARING,
+                False, armor, slot
+            )
 
         if armor.broken:
-            return Dialogue_Courier(Armor_Result.BROKEN_ARMOR, False)
+            return ArmorContext(
+                Armor_Result.BROKEN_ARMOR,
+                False, armor, slot
+            )
 
-        return Dialogue_Courier(Armor_Result.EQUIP_ARMOR, True)
+        return ArmorContext(
+            Armor_Result.EQUIP_ARMOR,
+            True, armor, slot
+        )
 
     def __init__(self):
         """Initialize every equipment slot as empty."""
@@ -83,39 +103,45 @@ class ArmorStand:
 
     # -------- Equip --------
 
-    def equip(self, 
-              item: Item | None, 
-              armor_slot: Armor_Slot) -> Dialogue_Courier:
-        """Attempt to equip an item in the requested slot and report success."""
-        slot, armor_type = ARMOR_SLOT_MAP[armor_slot]
-        context = ArmorContext(item, armor_slot)
+    def equip(
+        self,
+        item: Item | None,
+        armor_slot: Armor_Slot
+    ) -> Dialogue_Courier:
 
-        result = self.__validate_armor(
-                item,
-                armor_type,
-                getattr(self, slot)
-                )
-        
-        if result.success_status:
+        slot, armor_type = ARMOR_SLOT_MAP[armor_slot]
+
+        context = self.__validate_armor(
+            item,
+            armor_type,
+            getattr(self, slot),
+            armor_slot
+        )
+
+        if context.success_status:
             setattr(self, slot, item)
 
-        return result.add_context(context)
+        return Dialogue_Courier().add_context(context)
 
     # -------- Unequip --------
 
     def unequip(self, armor_slot: Armor_Slot) -> Dialogue_Courier:
-        """Clear the requested slot and return its item, or return None if empty."""
-        slot = ARMOR_SLOT_MAP[armor_slot][0]
+        slot, _ = ARMOR_SLOT_MAP[armor_slot]
         target = getattr(self, slot)
-        context = ArmorContext(target, armor_slot)
 
         if target is None:
-            return Dialogue_Courier(
-                    Armor_Result.NO_ARMOR_SPECIFIED_UNEQUIP, False
-                    ).add_context(context)
+            return Dialogue_Courier().add_context(
+                ArmorContext(
+                    Armor_Result.NO_ARMOR_SPECIFIED_UNEQUIP,
+                    False, target, armor_slot
+                )
+            )
 
         setattr(self, slot, None)
 
-        return Dialogue_Courier(
-                Armor_Result.UNEQUIP_ARMOR, True
-                ).add_context(context)
+        return Dialogue_Courier().add_context(
+            ArmorContext(
+                Armor_Result.UNEQUIP_ARMOR,
+                True, target, armor_slot
+            )
+        )
