@@ -1,0 +1,96 @@
+from ..entities import Weapon, Item
+from ..dialogue import WeaponContext, Dialogue_Courier
+from ..utils import WeaponSlot, Weapon_Result
+
+WEAPON_SLOT_MAP: dict[
+        WeaponSlot, 
+        str
+        ] = {
+            WeaponSlot.MAIN_HAND: "main_hand_slot",
+            WeaponSlot.OFF_HAND: "off_hand_slot"
+            }
+
+class WeaponStand:
+
+    @staticmethod
+    def __validate_weapon(
+            weapon: Item | None, 
+            slot: WeaponSlot,
+            current: Weapon | None,
+            ) -> WeaponContext:
+
+        if weapon is None:
+            return WeaponContext(
+                    Weapon_Result.NO_WEAPON_SPECIFIED_EQUIP, 
+                    False, weapon, slot
+            )
+
+        if not isinstance(weapon, Weapon):
+            return WeaponContext(
+                    Weapon_Result.NOT_WEAPON,
+                    False, weapon, slot
+            )
+
+        if current is not None:
+            return WeaponContext(
+                    Weapon_Result.ALREADY_HOLDING,
+                    False, weapon, slot
+            )
+
+        if weapon.broken:
+            return WeaponContext(
+                    Weapon_Result.BROKEN_WEAPON,
+                    False, weapon, slot
+            )
+
+        return WeaponContext(
+                Weapon_Result.EQUIP_WEAPON,
+                True, weapon, slot
+            )
+
+    def __init__(self):
+        self.main_hand_slot: Weapon | None = None
+        self.off_hand_slot: Weapon | None = None
+
+    # -------- Equip --------
+
+    def equip(
+           self,
+           item: Item | None,
+           weapon_slot: WeaponSlot
+        ) -> Dialogue_Courier:
+
+        slot = WEAPON_SLOT_MAP[weapon_slot]
+
+        context = self.__validate_weapon(
+            item,
+            weapon_slot,
+            getattr(self, slot)
+            )
+        if context.success_status:
+            setattr(self, slot, item)
+
+        return Dialogue_Courier().add_context(context)
+
+    # -------- Unequip --------
+
+    def unequip(self, weapon_slot: WeaponSlot) -> Dialogue_Courier:
+        slot = WEAPON_SLOT_MAP[weapon_slot]
+        target = getattr(self, slot)
+
+        if target is None:
+            return Dialogue_Courier().add_context(
+                WeaponContext(
+                    Weapon_Result.NO_WEAPON_SPECIFIED_UNEQUIP,
+                    False, target, weapon_slot
+                )
+            )
+
+        setattr(self, slot, None)
+
+        return Dialogue_Courier().add_context(
+                WeaponContext(
+                    Weapon_Result.UNEQUIP_WEAPON,
+                    True, target, weapon_slot
+                    )
+                )

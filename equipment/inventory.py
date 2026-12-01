@@ -31,13 +31,13 @@ class Inventory:
     def __is_item(self, item) -> bool:
         return isinstance(item, Item)
 
-    def equip_weapon(self, weapon: Weapon | None) -> bool:
+    def equip_weapon(self, weapon: Weapon | None) -> Dialogue_Courier:
         pass
 
-    def unequip_weapon(self) -> None:
+    def unequip_weapon(self) -> Dialogue_Courier:
         pass
 
-    def peek_inventory(self) -> None:
+    def peek_inventory(self) -> Dialogue_Courier:
         """Display the contents of the footchest and its coin balance."""
         pass
 

@@ -11,6 +11,15 @@ class Armor_Result(Message_Enum):
     EQUIP_ARMOR = auto()
     UNEQUIP_ARMOR = auto()
 
+class Weapon_Result(Message_Enum):
+    NO_WEAPON_SPECIFIED_EQUIP = auto()
+    NO_WEAPON_SPECIFIED_UNEQUIP = auto()
+    NOT_WEAPON = auto()
+    ALREADY_HOLDING = auto()
+    BROKEN_WEAPON = auto()
+    EQUIP_WEAPON = auto()
+    UNEQUIP_WEAPON = auto()
+
 class Inventory_Result(Message_Enum):
     ITEM_ENTERED_INVENTORY = auto()
     ITEM_LEFT_INVENTORY = auto()

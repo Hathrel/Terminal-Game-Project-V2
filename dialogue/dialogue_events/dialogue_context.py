@@ -1,6 +1,5 @@
 from dataclasses import dataclass
-from abc import ABC
-from utils import Armor_Slot, Message_Enum
+from utils import Armor_Slot, Message_Enum, WeaponSlot
 from entities import Item
 
 @dataclass
@@ -12,6 +11,11 @@ class DialogueContext:
 class ArmorContext(DialogueContext):
     item: Item | None
     slot: Armor_Slot
+
+@dataclass
+class WeaponContext(DialogueContext):
+    item: Item | None
+    slot: WeaponSlot
 
 @dataclass
 class InventoryContext(DialogueContext):
