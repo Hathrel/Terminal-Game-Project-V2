@@ -4,7 +4,8 @@ from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext
 from ..entities import Armor, Weapon, Shield, Item
 from ..equipment import Fists
 from .armor_stand import ArmorStand
-from ..utils import Armor_Slot, Inventory_Result
+from .weapon_stand import WeaponStand
+from ..utils import Armor_Slot, Inventory_Result, WeaponSlot
 from uuid import UUID
 
 class Inventory:
@@ -14,13 +15,17 @@ class Inventory:
         """Start with no carried items, coins, or equipped gear."""
         self.inventory: dict[UUID, Item] = {}
         self.money: int = 0
-        self._weapon: Weapon = Fists()
+        self._weapon: WeaponStand = WeaponStand()
         self.armor: ArmorStand = ArmorStand()
 
     @property
-    def weapon(self) -> Weapon:
+    def main_weapon(self) -> Weapon:
         """Return the equipped weapon, defaulting to fists when unarmed."""
-        return self._weapon
+        return self._weapon.main_hand_slot
+
+    @property
+    def off_hand(self) -> Weapon:
+        return self._weapon.off_hand_slot
 
     def __is_in_inventory(self, item: Item | None) -> bool:
         if not isinstance(item, Item) or item is None:
@@ -31,7 +36,7 @@ class Inventory:
     def __is_item(self, item) -> bool:
         return isinstance(item, Item)
 
-    def equip_weapon(self, weapon: Weapon | None) -> Dialogue_Courier:
+    def equip_weapon(self, weapon: Weapon | None, slot: WeaponSlot) -> Dialogue_Courier:
         pass
 
     def unequip_weapon(self) -> Dialogue_Courier:

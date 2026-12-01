@@ -1,13 +1,14 @@
 from ..entities import Weapon, Item
 from ..dialogue import WeaponContext, Dialogue_Courier
 from ..utils import WeaponSlot, Weapon_Result
+from .weapons import Fists
 
 WEAPON_SLOT_MAP: dict[
         WeaponSlot, 
-        str
+        tuple[str, str]
         ] = {
-            WeaponSlot.MAIN_HAND: "main_hand_slot",
-            WeaponSlot.OFF_HAND: "off_hand_slot"
+            WeaponSlot.MAIN_HAND: ("main_hand_slot", "_main_fist"),
+            WeaponSlot.OFF_HAND: ("off_hand_slot", "_off_fist")
             }
 
 class WeaponStand:
@@ -16,7 +17,7 @@ class WeaponStand:
     def __validate_weapon(
             weapon: Item | None, 
             slot: WeaponSlot,
-            current: Weapon | None,
+            current: Weapon | Fists,
             ) -> WeaponContext:
 
         if weapon is None:
@@ -31,7 +32,7 @@ class WeaponStand:
                     False, weapon, slot
             )
 
-        if current is not None:
+        if not isinstance(current, Fists):
             return WeaponContext(
                     Weapon_Result.ALREADY_HOLDING,
                     False, weapon, slot
@@ -49,8 +50,18 @@ class WeaponStand:
             )
 
     def __init__(self):
-        self.main_hand_slot: Weapon | None = None
-        self.off_hand_slot: Weapon | None = None
+        self._main_fist: Fists = Fists()
+        self._off_fist: Fists = Fists()
+        self.main_hand_slot: Weapon = self._main_fist
+        self.off_hand_slot: Weapon = self._off_fist
+
+    @property
+    def unarmed(self) -> bool:
+        return isinstance(self.main_hand_slot, Fists) and isinstance(self.off_hand_slot, Fists)
+
+    @property
+    def off_hand_usable(self) -> bool:
+        return self.unarmed or not isinstance(self.off_hand_slot, Fists)
 
     # -------- Equip --------
 
@@ -60,7 +71,7 @@ class WeaponStand:
            weapon_slot: WeaponSlot
         ) -> Dialogue_Courier:
 
-        slot = WEAPON_SLOT_MAP[weapon_slot]
+        slot, _ = WEAPON_SLOT_MAP[weapon_slot]
 
         context = self.__validate_weapon(
             item,
@@ -75,7 +86,7 @@ class WeaponStand:
     # -------- Unequip --------
 
     def unequip(self, weapon_slot: WeaponSlot) -> Dialogue_Courier:
-        slot = WEAPON_SLOT_MAP[weapon_slot]
+        slot, fallback = WEAPON_SLOT_MAP[weapon_slot]
         target = getattr(self, slot)
 
         if target is None:
@@ -86,7 +97,7 @@ class WeaponStand:
                 )
             )
 
-        setattr(self, slot, None)
+        setattr(self, slot, getattr(self, fallback))
 
         return Dialogue_Courier().add_context(
                 WeaponContext(
