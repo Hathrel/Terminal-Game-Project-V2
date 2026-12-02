@@ -8,10 +8,10 @@ from sys import maxsize
 
 
 class Weapon(Item, BreakableItem):
-    """A weapon with attack, damage, and value ratings."""
+    """A material-scaled weapon with attack, damage, and handedness."""
 
     def __init__(self, name: str, damage: int, attack: int, value: int, durability: int, material: Material, two_handed: bool):
-        """Set the weapon's name, damage, attack, and value."""
+        """Initialize a weapon's ratings, durability, material, and handedness."""
         super().__init__(" ".join([material.name, name]), floor(value * material.value_modifier))
         BreakableItem.__init__(self, maxsize if durability == maxsize else floor(durability * material.stat_mod))
         self._material: Material = material
@@ -21,22 +21,27 @@ class Weapon(Item, BreakableItem):
 
     @property
     def material(self):
+        """Return the material that determines the weapon's modifiers."""
         return self._material
 
     @property
     def __stat_mod(self):
+        """Return the weapon material's statistic multiplier."""
         return self.material.stat_mod
 
     @property
     def damage(self):
+        """Return damage scaled by the weapon's material."""
         return floor(self._damage * self.__stat_mod)
 
     @property
     def attack(self):
+        """Return attack accuracy scaled by the weapon's material."""
         return floor(self._attack * self.__stat_mod)
 
     @property
     def two_handed(self):
+        """Return whether the weapon occupies both hands."""
         return self._two_handed
 
     def roll_attack(self, defense: int) -> bool:

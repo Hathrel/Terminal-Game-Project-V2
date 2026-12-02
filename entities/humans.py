@@ -14,18 +14,21 @@ class Human(Entity):
         self.experience: int = 0
         self.level: int = 1
         self.age: int = age
-
         self.strength: int = 1 # Damage Bonus half of strength value rounded down
         self.dexterity: int = 1 # Attack Bonus, Luck % chance at a second attack
         self.agility: int = 1 # Defense Bonus and Dodge bonus(?) and luck % chance to block without defending
         self.fortitude: int = 1 # Health*10 bonus, modifier contributes to armor bonus, luck based chance on non-combat Recovery of fortitude number of HP
         self.luck: int = 1 # 1% chance at every luck level for luck*10 exp every time exp is earned, and a luck level bonus to rolls
-        
-        self.health: int = self.fortitude * 10 + 90
         self.conscious: bool = True
         self.controller: Controller_Type = controller
         self.is_defending = False
         self.inventory: Inventory = Inventory() 
+        
+        @property
+        def max_health(self) -> int:
+            return self.fortitude * 10 + 90
+
+        self.current_health = self.max_health
 
 # -------Attributes Modifiers-------
 
@@ -95,7 +98,7 @@ class Human(Entity):
     @property
     def alive(self) -> bool:
         """Return whether the character has positive health."""
-        return self.health > 0
+        return self.current_health > 0
 
     @property 
     def conscious_alive(self) -> bool:

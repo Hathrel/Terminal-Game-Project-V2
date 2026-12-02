@@ -1,4 +1,4 @@
-"""Track carried items, equipped gear, and coin transactions."""
+"""Track carried items, equipped gear, and a character's coin balance."""
 
 from __future__ import annotations
 
@@ -26,18 +26,22 @@ class Inventory:
 
     @property
     def off_hand_weapon(self) -> Weapon:
+        """Return the off-hand weapon, defaulting to fists when empty."""
         return self._weapon.off_hand_slot
 
     def __is_in_inventory(self, item: Item | None) -> bool:
+        """Return whether the exact item identifier is in carried storage."""
         if not isinstance(item, Item) or item is None:
             return False
         else:
             return item.id in self.inventory
 
     def __is_item(self, item) -> bool:
+        """Return whether the supplied object is an item."""
         return isinstance(item, Item)
 
     def __validate_inventory(self, item) -> Inventory_Result | None:
+        """Return an inventory validation error, or None for a carried item."""
         if not self.__is_item(item):
             return Inventory_Result.NOT_AN_ITEM 
 
@@ -74,6 +78,7 @@ class Inventory:
                 )
 
     def get_inventory(self, item: type | UUID | None = None) -> Item | list[Item] | None:
+        """Return an item by UUID or carried items filtered by type."""
         result: list[Item] = [] 
 
         if isinstance(item, UUID):
@@ -90,6 +95,7 @@ class Inventory:
         return result
 
     def equip_weapon(self, item: Item, slot: WeaponSlot) -> Dialogue_Courier:
+        """Equip a carried weapon and reconcile any displaced equipment."""
         status: Inventory_Result | None = self.__validate_inventory(item)
 
         if status is not None:
@@ -198,6 +204,7 @@ class Inventory:
         # Optional ArmorContext.
         return result
     def unequip_weapon(self, slot: WeaponSlot) -> Dialogue_Courier:
+        """Move the requested equipped weapon back into carried storage."""
 
         result = self._weapon.unequip(slot)
         # Dialogue_Courier contains:
@@ -224,7 +231,7 @@ class Inventory:
         return result
 
     def peek_inventory(self) -> Dialogue_Courier:
-        """Display the contents of the footchest and its coin balance."""
+        """Request a dialogue description of the footchest and coin balance."""
         # Returned Dialogue_Courier contains:
         # InventoryContext (inventory inspection request).
         return Dialogue_Courier().add_context(
@@ -235,6 +242,7 @@ class Inventory:
                 )
 
     def equip_armor(self, item: Item | None, slot: Armor_Slot) -> Dialogue_Courier:
+        """Equip carried armor and reconcile equipment that conflicts with a shield."""
         status: Inventory_Result | None = self.__validate_inventory(item) 
 
         if status is not None:

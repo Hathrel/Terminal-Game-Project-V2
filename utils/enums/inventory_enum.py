@@ -1,7 +1,11 @@
+"""Define result messages for armor, weapon, and inventory actions."""
+
 from enum_type import Message_Enum
 from enum import auto
 
 class Armor_Result(Message_Enum):
+    """Identify the outcome of an armor equip or unequip request."""
+
     NO_ARMOR_SPECIFIED_EQUIP = auto()
     NO_ARMOR_SPECIFIED_UNEQUIP = auto()
     NOT_ARMOR = auto()
@@ -12,6 +16,8 @@ class Armor_Result(Message_Enum):
     UNEQUIP_ARMOR = auto()
 
 class Weapon_Result(Message_Enum):
+    """Identify the outcome of a weapon equip or unequip request."""
+
     NO_WEAPON_SPECIFIED_EQUIP = auto()
     NO_WEAPON_SPECIFIED_UNEQUIP = auto()
     NOT_WEAPON = auto()
@@ -21,6 +27,8 @@ class Weapon_Result(Message_Enum):
     UNEQUIP_WEAPON = auto()
 
 class Inventory_Result(Message_Enum):
+    """Identify the outcome of an inventory request."""
+
     ITEM_ENTERED_INVENTORY = auto()
     ITEM_LEFT_INVENTORY = auto()
     NO_ITEM_SPECIFIED = auto()

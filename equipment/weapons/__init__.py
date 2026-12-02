@@ -1,3 +1,5 @@
+"""Expose the concrete weapon classes."""
+
 from knives import Knife
 from maces import OneHandedMace, TwoHandedMace
 from spears import Spear

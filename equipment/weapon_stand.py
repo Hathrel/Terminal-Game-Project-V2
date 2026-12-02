@@ -1,3 +1,5 @@
+"""Track equipped weapons and the fists used for empty hand slots."""
+
 from ..entities import Weapon, Item
 from ..dialogue import WeaponContext, Dialogue_Courier
 from ..utils import WeaponSlot, Weapon_Result
@@ -12,12 +14,14 @@ WEAPON_SLOT_MAP: dict[
             }
 
 class WeaponStand:
+    """The main-hand and off-hand weapon slots for a character."""
 
     def __validate_weapon(
             self,
             weapon: Item | None,
             slot: WeaponSlot
             ) -> WeaponContext:
+        """Validate a weapon for the requested hand and describe the result."""
 
         if weapon is None:
             return WeaponContext(
@@ -54,6 +58,7 @@ class WeaponStand:
                 True, weapon, slot
             )
     def __init__(self):
+        """Initialize both weapon slots with their dedicated fists."""
         self._main_fist: Fists = Fists()
         self._off_fist: Fists = Fists()
         self.main_hand_slot: Weapon = self._main_fist
@@ -61,14 +66,17 @@ class WeaponStand:
 
     @property
     def unarmed(self) -> bool:
+        """Return whether both hands are using fists."""
         return isinstance(self.main_hand_slot, Fists) and isinstance(self.off_hand_slot, Fists)
 
     @property
     def off_hand_usable(self) -> bool:
+        """Return whether the off hand is free and not occupied by a two-handed weapon."""
         return not self.two_handed and isinstance(self.off_hand_slot, Fists) 
 
     @property
     def two_handed(self) -> bool:
+        """Return whether the main-hand weapon requires both hands."""
         return self.main_hand_slot.two_handed
 
     # -------- Equip --------
@@ -78,6 +86,7 @@ class WeaponStand:
             item: Item | None,
             weapon_slot: WeaponSlot
             ) -> Dialogue_Courier:
+        """Attempt to place a weapon in a compatible hand slot."""
 
         context = self.__validate_weapon(item, weapon_slot)
 
@@ -90,6 +99,7 @@ class WeaponStand:
     # -------- Unequip --------
 
     def unequip(self, weapon_slot: WeaponSlot) -> Dialogue_Courier:
+        """Replace the requested hand's weapon with its dedicated fists."""
         slot, fallback = WEAPON_SLOT_MAP[weapon_slot]
         target = getattr(self, slot)
 

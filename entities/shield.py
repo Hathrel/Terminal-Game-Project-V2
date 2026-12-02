@@ -9,7 +9,7 @@ class Shield(Item, BreakableItem):
     """A shield that contributes defense and can block while defending."""
 
     def __init__(self, name: str, defense: int, value: int, durability: int, material: Material):
-        """Set the shield's name, block chance, defense, and value."""
+        """Initialize a shield with material-scaled value and durability."""
         super().__init__(" ".join([material.name, name]), floor(value * material.value_modifier))
         BreakableItem.__init__(self, floor(durability * material.stat_mod))
         self._material = material
@@ -18,18 +18,22 @@ class Shield(Item, BreakableItem):
 
     @property
     def material(self):
+        """Return the material that determines the shield's modifiers."""
         return self._material
 
     @property
     def __stat_mod(self):
+        """Return the shield material's statistic multiplier."""
         return self.material.stat_mod
 
     @property
     def defense(self):
+        """Return defense scaled by the shield's material."""
         return floor(self._defense * self.__stat_mod)
 
     @property
     def block_chance(self):
+        """Return the shield material's percentile block chance."""
         return self._block_chance
 
     def block(self, blocking: bool) -> bool:

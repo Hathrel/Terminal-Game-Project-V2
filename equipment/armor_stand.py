@@ -35,6 +35,7 @@ class ArmorStand:
         current: Armor | Shield | None,
         slot: Armor_Slot
     ) -> ArmorContext:
+        """Validate an item for an empty armor slot and describe the result."""
 
         if armor is None:
             return ArmorContext(
@@ -108,6 +109,7 @@ class ArmorStand:
         item: Item | None,
         armor_slot: Armor_Slot
     ) -> Dialogue_Courier:
+        """Attempt to place an item in the requested armor slot."""
 
         slot, armor_type = ARMOR_SLOT_MAP[armor_slot]
 
@@ -126,6 +128,7 @@ class ArmorStand:
     # -------- Unequip --------
 
     def unequip(self, armor_slot: Armor_Slot) -> Dialogue_Courier:
+        """Clear the requested armor slot and describe the result."""
         slot, _ = ARMOR_SLOT_MAP[armor_slot]
         target = getattr(self, slot)
 

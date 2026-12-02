@@ -1,4 +1,4 @@
-"""Expose helpers that format inventory dialogue."""
+"""Expose dialogue formatting, courier, and event-context helpers."""
 
 from inventory.error_messages_inventory import *
 from inventory.success_messages_inventory import *

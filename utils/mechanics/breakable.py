@@ -1,22 +1,26 @@
+"""Provide durability state and damage handling for breakable items."""
+
 from sys import maxsize
 
 
 class BreakableItem:
+    """An item with finite or effectively unlimited durability."""
+
     def __init__(self, durability: int):
+        """Initialize current and maximum durability to the same value."""
         self.current_durability = durability
         self.max_durability = durability
 
     @property
     def broken(self) -> bool:
-        """Return whether maximum durability is zero or below."""
+        """Return whether the item has exhausted its durability."""
         return self.max_durability <= 0
 
     def damage_item(self, damage: int) -> bool:
-        """Apply durability damage when applicable and report whether the shield is broken."""
+        """Apply finite durability damage and report whether the item is broken."""
         if self.max_durability == maxsize:
             return False
         self.current_durability -= damage
         if self.current_durability <= 0:
             self.max_durability = 0
         return self.broken
-

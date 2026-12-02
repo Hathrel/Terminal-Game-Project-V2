@@ -1,3 +1,5 @@
+"""Expose armor classes for each wearable equipment slot."""
+
 from .chests import Chest
 from .feet import Feet
 from .gloves import Hands
