@@ -1,6 +1,6 @@
 """Track carried items, equipped gear, and coin transactions."""
 
-from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext
+from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
 from ..entities import Armor, Weapon, Shield, Item
 from ..equipment import Fists
 from .armor_stand import ArmorStand
@@ -24,7 +24,7 @@ class Inventory:
         return self._weapon.main_hand_slot
 
     @property
-    def off_hand(self) -> Weapon:
+    def off_hand_weapon(self) -> Weapon:
         return self._weapon.off_hand_slot
 
     def __is_in_inventory(self, item: Item | None) -> bool:
@@ -36,11 +36,61 @@ class Inventory:
     def __is_item(self, item) -> bool:
         return isinstance(item, Item)
 
-    def equip_weapon(self, weapon: Weapon | None, slot: WeaponSlot) -> Dialogue_Courier:
-        pass
+    def equip_weapon(self, item: Item, slot: WeaponSlot) -> Dialogue_Courier:
 
-    def unequip_weapon(self) -> Dialogue_Courier:
-        pass
+        if not self.__is_item(item):
+            return Dialogue_Courier().add_context(
+                    InventoryContext(
+                        Inventory_Result.NOT_AN_ITEM,
+                        False,
+                        item
+                        )
+                    )
+
+        assert isinstance(item, Item)
+
+        if not self.__is_in_inventory(item):
+            return Dialogue_Courier().add_context(
+                    InventoryContext(
+                        Inventory_Result.NOT_IN_INVENTORY,
+                        False,
+                        item
+                        )
+                    )
+        result = self._weapon.equip(item, slot)
+        context = result.get_context(WeaponContext)
+
+        assert context is not None
+
+        if context.success_status:
+            del self.inventory[item.id]
+            result.add_context(
+                    InventoryContext(
+                        Inventory_Result.ITEM_LEFT_INVENTORY,
+                        True
+                        )
+                    )
+
+        return result
+
+    def unequip_weapon(self, slot: WeaponSlot) -> Dialogue_Courier:
+
+        result = self._weapon.unequip(slot)
+        context = result.get_context(WeaponContext)
+
+        assert context is not None
+
+        if context.success_status:
+            assert isinstance(context.item, Item)
+
+            self.inventory[context.item.id] = context.item
+
+            result.add_context(
+                    InventoryContext(
+                        Inventory_Result.ITEM_ENTERED_INVENTORY,
+                        True))
+
+        return result
 
     def peek_inventory(self) -> Dialogue_Courier:
         """Display the contents of the footchest and its coin balance."""
