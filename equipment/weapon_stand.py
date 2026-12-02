@@ -13,16 +13,15 @@ WEAPON_SLOT_MAP: dict[
 
 class WeaponStand:
 
-    @staticmethod
     def __validate_weapon(
-            weapon: Item | None, 
-            slot: WeaponSlot,
-            current: Weapon | Fists,
+            self,
+            weapon: Item | None,
+            slot: WeaponSlot
             ) -> WeaponContext:
 
         if weapon is None:
             return WeaponContext(
-                    Weapon_Result.NO_WEAPON_SPECIFIED_EQUIP, 
+                    Weapon_Result.NO_WEAPON_SPECIFIED_EQUIP,
                     False, weapon, slot
             )
 
@@ -31,6 +30,12 @@ class WeaponStand:
                     Weapon_Result.NOT_WEAPON,
                     False, weapon, slot
             )
+
+        if weapon.two_handed:
+            slot = WeaponSlot.MAIN_HAND
+
+        slot_attr, _ = WEAPON_SLOT_MAP[slot]
+        current = getattr(self, slot_attr)
 
         if not isinstance(current, Fists):
             return WeaponContext(
@@ -48,7 +53,6 @@ class WeaponStand:
                 Weapon_Result.EQUIP_WEAPON,
                 True, weapon, slot
             )
-
     def __init__(self):
         self._main_fist: Fists = Fists()
         self._off_fist: Fists = Fists()
@@ -66,19 +70,15 @@ class WeaponStand:
     # -------- Equip --------
 
     def equip(
-           self,
-           item: Item | None,
-           weapon_slot: WeaponSlot
-        ) -> Dialogue_Courier:
+            self,
+            item: Item | None,
+            weapon_slot: WeaponSlot
+            ) -> Dialogue_Courier:
 
-        slot, _ = WEAPON_SLOT_MAP[weapon_slot]
+        context = self.__validate_weapon(item, weapon_slot)
 
-        context = self.__validate_weapon(
-            item,
-            weapon_slot,
-            getattr(self, slot)
-            )
         if context.success_status:
+            slot, _ = WEAPON_SLOT_MAP[context.slot]
             setattr(self, slot, item)
 
         return Dialogue_Courier().add_context(context)

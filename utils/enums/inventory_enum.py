@@ -26,3 +26,4 @@ class Inventory_Result(Message_Enum):
     NO_ITEM_SPECIFIED = auto()
     NOT_IN_INVENTORY = auto()
     NOT_AN_ITEM = auto()
+    CHECK_INVENTORY = auto()

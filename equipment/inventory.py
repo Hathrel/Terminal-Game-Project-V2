@@ -1,8 +1,9 @@
 """Track carried items, equipped gear, and coin transactions."""
 
+from __future__ import annotations
+
 from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
-from ..entities import Armor, Weapon, Shield, Item
-from ..equipment import Fists
+from ..entities import Weapon, Item
 from .armor_stand import ArmorStand
 from .weapon_stand import WeaponStand
 from ..utils import Armor_Slot, Inventory_Result, WeaponSlot
@@ -36,33 +37,47 @@ class Inventory:
     def __is_item(self, item) -> bool:
         return isinstance(item, Item)
 
-    def equip_weapon(self, item: Item, slot: WeaponSlot) -> Dialogue_Courier:
-
+    def __validate_inventory(self, item) -> Inventory_Result | None:
         if not self.__is_item(item):
-            return Dialogue_Courier().add_context(
-                    InventoryContext(
-                        Inventory_Result.NOT_AN_ITEM,
-                        False,
-                        item
-                        )
-                    )
-
-        assert isinstance(item, Item)
+            return Inventory_Result.NOT_AN_ITEM 
 
         if not self.__is_in_inventory(item):
+            return Inventory_Result.NOT_IN_INVENTORY 
+
+        return None 
+
+    def equip_weapon(self, item: Item, slot: WeaponSlot) -> Dialogue_Courier:
+        status: Inventory_Result | None= self.__validate_inventory(item)
+
+        if status is not None:
+            assert isinstance(status, Inventory_Result)
             return Dialogue_Courier().add_context(
                     InventoryContext(
-                        Inventory_Result.NOT_IN_INVENTORY,
+                        status,
                         False,
-                        item
                         )
                     )
+            #Dialoge Courier will only have InventoryContext
+
         result = self._weapon.equip(item, slot)
         context = result.get_context(WeaponContext)
-
+        # Dialogue Courier will now have WeaponContext
         assert context is not None
 
         if context.success_status:
+            assert isinstance(item, Weapon) 
+
+            if item.two_handed:
+
+                # Check if there is a shield already equipped
+                if self.armor.shield_slot is not None:
+                    # Go ahead and unequip the shield, include context for text surface reporting
+                    armor_result = self.unequip_armor(Armor_Slot.SHIELD)
+                    armor_context = armor_result.get_context(ArmorContext)
+                    assert armor_context is not None
+                    result.add_context(armor_context)
+                    # Dialogue Courier will now have Weapon Context AND Armor Context present
+
             del self.inventory[item.id]
             result.add_context(
                     InventoryContext(
@@ -77,6 +92,7 @@ class Inventory:
 
         result = self._weapon.unequip(slot)
         context = result.get_context(WeaponContext)
+        # Dialogue Courier will now have just WeaponContext
 
         assert context is not None
 
@@ -89,12 +105,18 @@ class Inventory:
                     InventoryContext(
                         Inventory_Result.ITEM_ENTERED_INVENTORY,
                         True))
+            # Dialogue Courier will now have WeaponContext AND InventoryContext
 
         return result
 
     def peek_inventory(self) -> Dialogue_Courier:
         """Display the contents of the footchest and its coin balance."""
-        pass
+        return Dialogue_Courier().add_context(
+                InventoryContext(
+                    Inventory_Result.CHECK_INVENTORY,
+                    True
+                    )
+                )
 
     def equip_armor(self, item: Item | None, slot: Armor_Slot) -> Dialogue_Courier:
         """Attempt to equip armor through the armor stand and return its result."""
@@ -103,7 +125,9 @@ class Inventory:
                     InventoryContext(
                         Inventory_Result.NOT_AN_ITEM,
                         False,
-                        item))
+                        item
+                        )
+                    )
 
         assert isinstance(item, Item)
 
