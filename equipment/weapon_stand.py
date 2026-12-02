@@ -65,7 +65,11 @@ class WeaponStand:
 
     @property
     def off_hand_usable(self) -> bool:
-        return self.unarmed or not isinstance(self.off_hand_slot, Fists)
+        return not self.two_handed and isinstance(self.off_hand_slot, Fists) 
+
+    @property
+    def two_handed(self) -> bool:
+        return self.main_hand_slot.two_handed
 
     # -------- Equip --------
 
@@ -89,7 +93,7 @@ class WeaponStand:
         slot, fallback = WEAPON_SLOT_MAP[weapon_slot]
         target = getattr(self, slot)
 
-        if target is None:
+        if isinstance(target, Fists):
             return Dialogue_Courier().add_context(
                 WeaponContext(
                     Weapon_Result.NO_WEAPON_SPECIFIED_UNEQUIP,

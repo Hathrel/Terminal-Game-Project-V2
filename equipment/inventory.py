@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
-from ..entities import Weapon, Item
+from ..entities import Weapon, Item, Shield, Armor
 from .armor_stand import ArmorStand
 from .weapon_stand import WeaponStand
 from ..utils import Armor_Slot, Inventory_Result, WeaponSlot
@@ -46,51 +46,163 @@ class Inventory:
 
         return None 
 
+    def __add_inventory(self, item: Item) -> InventoryContext:
+        """Private method to add items to the inventory."""
+        assert isinstance(item, Item) 
+        self.inventory[item.id] = item
+
+        # Generate InventoryContext for the calling method.
+        # No Dialogue_Courier is created here.
+        return InventoryContext(
+                Inventory_Result.ITEM_ENTERED_INVENTORY,
+                True,
+                item
+                )
+
+    def __remove_inventory(self, item: Item) -> InventoryContext:
+        """Private method to remove items from the inventory."""
+        assert isinstance(item, Item)
+        assert self.__is_in_inventory(item)
+        del self.inventory[item.id] 
+
+        # Generate InventoryContext for the calling method.
+        # No Dialogue_Courier is created here.
+        return InventoryContext(
+                Inventory_Result.ITEM_LEFT_INVENTORY,
+                True,
+                item
+                )
+
+    def get_inventory(self, item: type | UUID | None = None) -> Item | list[Item] | None:
+        result: list[Item] = [] 
+
+        if isinstance(item, UUID):
+            return self.inventory.get(item)
+
+        if isinstance(item, type) and issubclass(item, Item):
+            for inv_item in self.inventory.values():
+                if isinstance(inv_item, item):
+                    result.append(inv_item)
+
+        if item is None:
+            result = list(self.inventory.values()) 
+
+        return result
+
     def equip_weapon(self, item: Item, slot: WeaponSlot) -> Dialogue_Courier:
-        status: Inventory_Result | None= self.__validate_inventory(item)
+        status: Inventory_Result | None = self.__validate_inventory(item)
 
         if status is not None:
-            assert isinstance(status, Inventory_Result)
+            # Returned Dialogue_Courier contains:
+            # InventoryContext (failed inventory validation).
             return Dialogue_Courier().add_context(
                     InventoryContext(
                         status,
                         False,
+                        item
                         )
                     )
-            #Dialoge Courier will only have InventoryContext
 
         result = self._weapon.equip(item, slot)
+        # Dialogue_Courier contains:
+        # WeaponContext (weapon equip result).
+
         context = result.get_context(WeaponContext)
-        # Dialogue Courier will now have WeaponContext
         assert context is not None
 
         if context.success_status:
-            assert isinstance(item, Weapon) 
+            assert isinstance(item, Weapon)
 
             if item.two_handed:
+                offhand_result = self.unequip_weapon(WeaponSlot.OFF_HAND)
+                # Temporary offhand_result Dialogue_Courier contains:
+                # WeaponContext (off-hand weapon unequip result).
+                # InventoryContext (if unequip succeeded).
+                #
+                # Primary result Dialogue_Courier still contains:
+                # WeaponContext (weapon equip result).
 
-                # Check if there is a shield already equipped
+                offhand_context = offhand_result.get_context(WeaponContext)
+                assert offhand_context is not None
+
+                if offhand_context.success_status:
+                    assert isinstance(offhand_context.item, Weapon)
+                    context.unequipped_weapon = offhand_context.item
+                    # Primary result Dialogue_Courier contains:
+                    # WeaponContext (weapon equip result,
+                    # enriched with the displaced off-hand weapon).
+                    # No additional context is added.
+
+            elif context.slot == WeaponSlot.OFF_HAND:
+                if self._weapon.two_handed:
+                    two_handed_result = self.unequip_weapon(WeaponSlot.MAIN_HAND)
+                    # Temporary two_handed_result Dialogue_Courier contains:
+                    # WeaponContext (two-handed weapon unequip result).
+                    # InventoryContext (if unequip succeeded).
+                    #
+                    # Primary result Dialogue_Courier still contains:
+                    # WeaponContext (weapon equip result).
+
+                    two_handed_context = two_handed_result.get_context(WeaponContext)
+                    assert two_handed_context is not None
+
+                    if two_handed_context.success_status:
+                        assert isinstance(two_handed_context.item, Weapon)
+                        context.unequipped_weapon = two_handed_context.item
+                        # Primary result Dialogue_Courier contains:
+                        # WeaponContext (weapon equip result,
+                        # enriched with the displaced two-handed weapon).
+                        # No additional context is added.
+
+            if item.two_handed or context.slot == WeaponSlot.OFF_HAND:
                 if self.armor.shield_slot is not None:
-                    # Go ahead and unequip the shield, include context for text surface reporting
                     armor_result = self.unequip_armor(Armor_Slot.SHIELD)
+                    # Temporary armor_result Dialogue_Courier contains:
+                    # ArmorContext (shield unequip result).
+                    # InventoryContext (if unequip succeeded).
+                    #
+                    # Primary result Dialogue_Courier still contains:
+                    # WeaponContext (weapon equip result,
+                    # optionally enriched with a displaced weapon).
+
                     armor_context = armor_result.get_context(ArmorContext)
                     assert armor_context is not None
-                    result.add_context(armor_context)
-                    # Dialogue Courier will now have Weapon Context AND Armor Context present
 
-            del self.inventory[item.id]
+                    if armor_context.success_status:
+                        assert isinstance(armor_context.item, Shield)
+                        context.unequipped_shield = armor_context.item
+                        # Existing WeaponContext is enriched with
+                        # the displaced shield.
+
+                        result.add_context(armor_context)
+                        # Primary result Dialogue_Courier now contains:
+                        # WeaponContext (weapon equip result,
+                        # displaced shield, and optional displaced weapon).
+                        # ArmorContext (successful shield unequip).
+
             result.add_context(
-                    InventoryContext(
-                        Inventory_Result.ITEM_LEFT_INVENTORY,
-                        True
-                        )
+                    self.__remove_inventory(item)
                     )
+            # Primary result Dialogue_Courier now contains:
+            # WeaponContext (successful weapon equip,
+            # optional displaced weapon and optional displaced shield).
+            # ArmorContext (only if a shield was unequipped).
+            # InventoryContext (equipped weapon left inventory).
 
+        # Returned Dialogue_Courier contains:
+        # WeaponContext only, if weapon equip failed.
+        #
+        # If weapon equip succeeded:
+        # WeaponContext.
+        # InventoryContext.
+        # Optional ArmorContext.
         return result
-
     def unequip_weapon(self, slot: WeaponSlot) -> Dialogue_Courier:
 
         result = self._weapon.unequip(slot)
+        # Dialogue_Courier contains:
+        # WeaponContext (weapon unequip result).
+
         context = result.get_context(WeaponContext)
         # Dialogue Courier will now have just WeaponContext
 
@@ -99,18 +211,22 @@ class Inventory:
         if context.success_status:
             assert isinstance(context.item, Item)
 
-            self.inventory[context.item.id] = context.item
-
             result.add_context(
-                    InventoryContext(
-                        Inventory_Result.ITEM_ENTERED_INVENTORY,
-                        True))
+                    self.__add_inventory(context.item)
+                    )
             # Dialogue Courier will now have WeaponContext AND InventoryContext
+            # WeaponContext (successful weapon unequip).
+            # InventoryContext (unequipped weapon entered inventory).
 
+        # Returned Dialogue_Courier contains:
+        # WeaponContext (always).
+        # InventoryContext (only if unequip succeeded).
         return result
 
     def peek_inventory(self) -> Dialogue_Courier:
         """Display the contents of the footchest and its coin balance."""
+        # Returned Dialogue_Courier contains:
+        # InventoryContext (inventory inspection request).
         return Dialogue_Courier().add_context(
                 InventoryContext(
                     Inventory_Result.CHECK_INVENTORY,
@@ -119,44 +235,91 @@ class Inventory:
                 )
 
     def equip_armor(self, item: Item | None, slot: Armor_Slot) -> Dialogue_Courier:
-        """Attempt to equip armor through the armor stand and return its result."""
-        if not self.__is_item(item):
+        status: Inventory_Result | None = self.__validate_inventory(item) 
+
+        if status is not None:
+            assert isinstance(status, Inventory_Result)
+            # Returned Dialogue_Courier contains:
+            # InventoryContext (failed inventory validation).
             return Dialogue_Courier().add_context(
                     InventoryContext(
-                        Inventory_Result.NOT_AN_ITEM,
-                        False,
-                        item
+                        status,
+                        False
                         )
                     )
 
-        assert isinstance(item, Item)
-
-        if not self.__is_in_inventory(item):
-            return Dialogue_Courier().add_context(
-                    InventoryContext(
-                        Inventory_Result.NOT_IN_INVENTORY,
-                        False,
-                        item))
-
         result = self.armor.equip(item, slot)
-        context = result.get_context(ArmorContext)
+        # Dialogue_Courier contains:
+        # ArmorContext (armor equip result).
 
+        context = result.get_context(ArmorContext)
         assert context is not None
 
         if context.success_status:
-            del self.inventory[item.id]
-            result.add_context(
-                    InventoryContext(
-                        Inventory_Result.ITEM_LEFT_INVENTORY,
-                        True
-                        )
-                    )
+            assert isinstance(item, Armor)
 
+            if isinstance(item, Shield):
+
+                # Check if there is a two handed weapon or offhand weapon equipped
+                if not self._weapon.off_hand_usable:
+                    weapon_result: Dialogue_Courier
+                    if self._weapon.two_handed:
+                        # Unequip the two handed weapon
+                        weapon_result = self.unequip_weapon(WeaponSlot.MAIN_HAND)
+                        # Temporary weapon_result Dialogue_Courier contains:
+                        # WeaponContext (two-handed weapon unequip result).
+                        # InventoryContext (if unequip succeeded).
+                        #
+                        # Primary result Dialogue_Courier still contains:
+                        # ArmorContext (successful shield equip).
+                    else:
+                        # Unequip the offhand weapon
+                        weapon_result = self.unequip_weapon(WeaponSlot.OFF_HAND)
+                        # Temporary weapon_result Dialogue_Courier contains:
+                        # WeaponContext (off-hand weapon unequip result).
+                        # InventoryContext (if unequip succeeded).
+                        #
+                        # Primary result Dialogue_Courier still contains:
+                        # ArmorContext (successful shield equip).
+
+                    weapon_context = weapon_result.get_context(WeaponContext)
+                    assert weapon_context is not None
+                    assert isinstance(weapon_context.item, Weapon)
+                    context.unequipped_weapon = weapon_context.item
+                    # Existing ArmorContext is enriched with
+                    # the weapon referenced by weapon_context.
+
+                    result.add_context(weapon_context)
+                    # Primary result Dialogue_Courier now contains:
+                    # ArmorContext (successful shield equip,
+                    # enriched with the displaced weapon reference).
+                    # WeaponContext (conflicting weapon unequip result).
+
+            result.add_context(
+                    self.__remove_inventory(item) 
+                    )
+            # Primary result Dialogue_Courier now contains:
+            # ArmorContext (successful armor equip,
+            # optionally enriched with a displaced weapon).
+            # WeaponContext (only if a conflicting weapon
+            # unequip was attempted).
+            # InventoryContext (equipped armor left inventory).
+
+        # Returned Dialogue_Courier contains:
+        # ArmorContext only, if armor equip failed.
+        #
+        # If armor equip succeeded:
+        # ArmorContext.
+        # InventoryContext.
+        # Optional WeaponContext.
         return result
 
     def unequip_armor(self, slot: Armor_Slot) -> Dialogue_Courier:
         """Remove the item in the given slot and store it in the inventory if present."""
         result = self.armor.unequip(slot)
+        # Dialogue_Courier contains:
+        # ArmorContext (armor unequip result).
+
         context = result.get_context(ArmorContext)
 
         assert context is not None
@@ -164,13 +327,16 @@ class Inventory:
         if context.success_status:
             assert isinstance(context.item, Item)
 
-            self.inventory[context.item.id] = context.item
-
             result.add_context(
-                    InventoryContext(
-                        Inventory_Result.ITEM_ENTERED_INVENTORY,
-                        True))
+                    self.__add_inventory(context.item)
+                    )
+            # Dialogue_Courier now contains:
+            # ArmorContext (successful armor unequip).
+            # InventoryContext (unequipped armor entered inventory).
 
+        # Returned Dialogue_Courier contains:
+        # ArmorContext (always).
+        # InventoryContext (only if unequip succeeded).
         return result
 
     def buy(self, item: Item) -> bool:
