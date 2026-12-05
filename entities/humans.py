@@ -1,10 +1,9 @@
 """Model human characters, their attributes, and combat state."""
 
-from __future__ import annotations
-
+from progression import Progression
 from stats import StatBlock
 from .entity import Entity
-from utils import roll_dice, Controller_Type
+from utils import Controller_Type
 from equipment import Inventory
 
 class Human(Entity):
@@ -13,8 +12,7 @@ class Human(Entity):
     def __init__(self, name: str, age: int, controller: Controller_Type):
         """Initialize a level-one character with default attributes and an empty inventory."""
         super().__init__(name)
-        self.experience: int = 0
-        self.level: int = 1
+        self.progression = Progression(self.stats)
         self.age: int = age
         self.stats: StatBlock = StatBlock()
         self.current_health = self.max_health
@@ -30,6 +28,7 @@ class Human(Entity):
     @property
     def defense(self) -> int:
         return self.inventory.armor.defense + self.stats.fortitude_mod
+
 # -------------Checks---------------
 
     @property
@@ -49,3 +48,9 @@ class Human(Entity):
         """Enter the defending state if the character is conscious and alive."""
         if self.conscious_alive:
             self.is_defending = True
+
+    def recover_health(self, amount: int = 30):
+        if self.current_health < self.max_health:
+            self.current_health += amount 
+        if self.current_health > self.max_health:
+            self.current_health = self.max_health
