@@ -1,6 +1,6 @@
 from enum import Enum, auto
 
-class Stat(Enum):
+class Stat_Enum(Enum):
     STRENGTH = auto()
     DEXTERITY = auto()
     AGILITY = auto()

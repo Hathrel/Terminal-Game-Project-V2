@@ -1,5 +1,5 @@
 class Stat:
-    def __init__(self, divisor):
+    def __init__(self, divisor: int = 3):
         self._base: int = 1
         self.__divisor: int = divisor
 
