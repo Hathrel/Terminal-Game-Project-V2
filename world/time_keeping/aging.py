@@ -8,8 +8,13 @@ class SeasonOutOfBoundsException(Exception):
 
 class AgingEntity:
     def __init__(self, age: int = 0, birth_season: int = 0):
-        self.age: int = age
-        if birth_season > 4:
+        if birth_season not in TimeKeeping.SEASON_MAP:
             raise SeasonOutOfBoundsException()
-        else:
-            TimeKeeping._register(self, birth_season)
+
+        self.age = age
+        self._birth_season = birth_season
+        TimeKeeping._register(self, birth_season)
+
+    @property
+    def birth_season(self) -> str:
+        return TimeKeeping.SEASON_MAP[self._birth_season]
