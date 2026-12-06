@@ -1,6 +1,11 @@
 """Format descriptions of the player's inventory."""
 
-from ...equipment import Inventory
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from equipment import Inventory
 
 def inventory_check_m(inventory: Inventory) -> str:
     """Describe the footchest contents and include any positive coin balance."""

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
 from entities import Weapon, Item, Shield, Armor
-from armor_stand import ArmorStand
-from weapon_stand import WeaponStand
+from .armor_stand import ArmorStand
+from .weapon_stand import WeaponStand
 from utils import Armor_Slot, Inventory_Result, WeaponSlot
 from uuid import UUID
 

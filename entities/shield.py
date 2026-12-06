@@ -1,9 +1,15 @@
 """Model shields, blocking rolls, and shield durability."""
 
-from equipment import Material
-from items import Item
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from .items import Item
 from utils import roll_dice, BreakableItem
 from math import floor
+
+if TYPE_CHECKING:
+    from equipment.materials import Material
+
 
 class Shield(Item, BreakableItem):
     """A shield that contributes defense and can block while defending."""

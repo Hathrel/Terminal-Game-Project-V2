@@ -1,3 +1,3 @@
 """Expose reusable game-mechanic primitives."""
 
-from breakable import BreakableItem
+from .breakable import BreakableItem

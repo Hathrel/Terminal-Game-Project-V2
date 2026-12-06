@@ -1,6 +1,6 @@
 """Define leg armor."""
 
-from materials import Material
+from ..materials import Material
 from entities import Armor
 
 class Legs(Armor):

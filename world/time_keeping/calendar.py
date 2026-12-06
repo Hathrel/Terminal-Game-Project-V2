@@ -1,4 +1,9 @@
-from aging import AgingEntity
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .aging import AgingEntity
 
 SEASON_MAP: dict[int, str] = {
     0: "Ver",

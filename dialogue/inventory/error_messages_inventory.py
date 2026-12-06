@@ -1,7 +1,6 @@
 """Format equipment errors and supply grammar helpers for item names."""
 
-from equipment import Armor
-from equipment import Shield
+from entities import Armor, Shield
 from utils import Armor_Slot
 
 def plural_check(item:Armor|Shield) -> str:

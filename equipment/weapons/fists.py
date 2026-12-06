@@ -1,7 +1,7 @@
 """Define the indestructible fists used for unarmed combat."""
 
 from entities import Weapon, Blunt
-from materials import NoMaterial
+from ..materials import NoMaterial
 from sys import maxsize
 
 class Fists(Weapon, Blunt):

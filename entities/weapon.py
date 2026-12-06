@@ -1,10 +1,16 @@
 """Model weapon attacks, damage, and knockout checks."""
 
-from entities import Item
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from .items import Item
 from utils import roll_dice, BreakableItem
-from equipment import Material
 from math import floor
 from sys import maxsize
+
+
+if TYPE_CHECKING:
+    from equipment.materials import Material
 
 
 class Weapon(Item, BreakableItem):

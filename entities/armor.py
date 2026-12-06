@@ -1,9 +1,15 @@
 """Model worn armor and its durability rules."""
 
-from equipment import Material
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 from math import floor
-from entities import Item
+from .items import Item
 from utils import BreakableItem
+
+if TYPE_CHECKING:
+    from equipment.materials import Material
+
 
 class Armor(Item, BreakableItem):
     """A wearable item that contributes defense and armor."""

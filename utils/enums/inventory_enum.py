@@ -1,6 +1,6 @@
 """Define result messages for armor, weapon, and inventory actions."""
 
-from enum_type import Message_Enum
+from .enum_type import Message_Enum
 from enum import auto
 
 class Armor_Result(Message_Enum):

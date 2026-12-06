@@ -1,7 +1,7 @@
 """Define one- and two-handed blunt mace weapons."""
 
 from entities import Weapon, Blunt
-from materials import Material
+from ..materials import Material
 
 class OneHandedMace(Weapon, Blunt):
     """A one-handed mace with a knockout chance."""

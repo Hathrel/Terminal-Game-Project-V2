@@ -1,6 +1,6 @@
 """Track equipped armor and handle changes to equipment slots."""
 from entities import Item, Armor, Shield
-from armor import (
+from .armor import (
     Helmet,
     Shoulders,
     Chest,
@@ -9,8 +9,8 @@ from armor import (
     Feet,
     ShieldArm
         )
-from ..utils import Armor_Slot, Armor_Result
-from ..dialogue import Dialogue_Courier, ArmorContext
+from utils import Armor_Slot, Armor_Result
+from dialogue import Dialogue_Courier, ArmorContext
 
 ARMOR_SLOT_MAP: dict[
     Armor_Slot, tuple[str, type[Armor] | type[Shield]]

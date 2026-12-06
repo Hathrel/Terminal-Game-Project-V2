@@ -1,5 +1,5 @@
 from utils import roll_dice, Stat_Enum
-from stats import Stat
+from .stat import Stat
 
 STAT_MAP: dict[str, Stat_Enum] = {
             "strength": Stat_Enum.STRENGTH,

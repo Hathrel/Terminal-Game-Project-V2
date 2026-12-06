@@ -1,7 +1,7 @@
 """Define two-handed spears."""
 
 from entities import Weapon
-from materials import Material
+from ..materials import Material
 
 class Spear(Weapon):
     """A two-handed spear weapon."""

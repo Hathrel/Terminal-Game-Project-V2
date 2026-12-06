@@ -1,7 +1,7 @@
 """Format successful equipment changes with verbs chosen for each slot."""
 
-from ...utils import Armor_Slot
-from equipment import Armor, Shield
+from utils import Armor_Slot
+from entities import Armor, Shield
 from .error_messages_inventory import slot_string
 from random import choice
 

@@ -3,7 +3,7 @@
 from entities import Weapon, Item
 from dialogue import WeaponContext, Dialogue_Courier
 from utils import WeaponSlot, Weapon_Result
-from weapons import Fists
+from .weapons import Fists
 
 WEAPON_SLOT_MAP: dict[
         WeaponSlot, 
