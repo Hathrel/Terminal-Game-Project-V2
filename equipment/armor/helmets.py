@@ -1,7 +1,7 @@
 """Define head armor."""
 
-from ..materials import Material
-from ...entities import Armor
+from materials import Material
+from entities import Armor
 
 class Helmet(Armor):
     """Armor worn in the head slot."""

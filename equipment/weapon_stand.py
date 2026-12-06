@@ -1,9 +1,9 @@
 """Track equipped weapons and the fists used for empty hand slots."""
 
-from ..entities import Weapon, Item
-from ..dialogue import WeaponContext, Dialogue_Courier
-from ..utils import WeaponSlot, Weapon_Result
-from .weapons import Fists
+from entities import Weapon, Item
+from dialogue import WeaponContext, Dialogue_Courier
+from utils import WeaponSlot, Weapon_Result
+from weapons import Fists
 
 WEAPON_SLOT_MAP: dict[
         WeaponSlot, 

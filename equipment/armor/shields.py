@@ -1,7 +1,7 @@
 """Define shields equipped in the shield-arm slot."""
 
-from ...entities import Shield
-from ..materials import Material
+from entities import Shield
+from materials import Material
 
 class ShieldArm(Shield):
     """A shield carried in the shield-arm slot."""

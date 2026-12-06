@@ -1,4 +1,4 @@
-from .calendar import TimeKeeping
+from time_keeping import TimeKeeping
 
 class SeasonOutOfBoundsException(Exception):
     def __init__(self, message: str | None = None):
@@ -12,5 +12,4 @@ class AgingEntity:
         if birth_season > 4:
             raise SeasonOutOfBoundsException()
         else:
-            self.birth_season = birth_season
-            TimeKeeping.__aging_entities[self] = self.birth_season
+            TimeKeeping._register(self, birth_season)

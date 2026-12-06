@@ -1,7 +1,7 @@
 """Define chest armor."""
 
-from ..materials import Material
-from ...entities import Armor
+from materials import Material
+from entities import Armor
 
 class Chest(Armor):
     """Armor worn in the chest slot."""

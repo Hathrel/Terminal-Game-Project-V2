@@ -1,7 +1,7 @@
 """Define one-handed knives."""
 
-from ...entities import Weapon
-from ..materials import Material
+from entities import Weapon
+from materials import Material
 
 class Knife(Weapon):
     """A one-handed knife weapon."""

@@ -2,8 +2,8 @@
 
 from equipment import Material
 from math import floor
-from . import Item
-from ..utils import BreakableItem
+from entities import Item
+from utils import BreakableItem
 
 class Armor(Item, BreakableItem):
     """A wearable item that contributes defense and armor."""

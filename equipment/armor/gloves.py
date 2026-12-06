@@ -1,7 +1,7 @@
 """Define hand armor."""
 
-from ..materials import Material
-from ...entities import Armor
+from materials import Material
+from entities import Armor
 
 class Hands(Armor):
     """Armor worn in the hands slot."""

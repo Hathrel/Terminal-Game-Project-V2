@@ -1,7 +1,6 @@
 """Track equipped armor and handle changes to equipment slots."""
 from entities import Item, Armor, Shield
-from utils.enums.inventory_enum import Inventory_Result
-from .armor import (
+from armor import (
     Helmet,
     Shoulders,
     Chest,

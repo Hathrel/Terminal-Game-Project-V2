@@ -2,7 +2,7 @@
 
 from equipment import Material
 from items import Item
-from ..utils import roll_dice, BreakableItem
+from utils import roll_dice, BreakableItem
 from math import floor
 
 class Shield(Item, BreakableItem):

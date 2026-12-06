@@ -1,8 +1,8 @@
 """Model weapon attacks, damage, and knockout checks."""
 
-from . import Item
-from ..utils import roll_dice, BreakableItem
-from ..equipment import Material
+from entities import Item
+from utils import roll_dice, BreakableItem
+from equipment import Material
 from math import floor
 from sys import maxsize
 

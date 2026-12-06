@@ -1,8 +1,8 @@
 """Define the game's predefined armor and weapon items."""
 
-from .armor import *
-from .materials import Material
-from .weapons import *
+from armor import *
+from materials import Material
+from weapons import *
 
 # ---Armor---
 

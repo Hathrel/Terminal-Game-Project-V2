@@ -1,6 +1,6 @@
 """Define the base type for entities that can be held as items."""
 
-from .entity import Entity
+from entity import Entity
 
 class Item(Entity):
     """A named entity with a monetary value."""

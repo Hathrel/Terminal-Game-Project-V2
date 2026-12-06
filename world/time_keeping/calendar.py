@@ -1,4 +1,4 @@
-from .aging import AgingEntity
+from aging import AgingEntity
 
 SEASON_MAP: dict[int, str] = {
     0: "Ver",
@@ -21,6 +21,10 @@ class TimeKeeping:
     @staticmethod
     def year():
         return TimeKeeping._year
+
+    @staticmethod
+    def _register(entity: AgingEntity, birth_season: int):
+        TimeKeeping.__aging_entities[entity] = birth_season
 
     @staticmethod
     def __age_entities():

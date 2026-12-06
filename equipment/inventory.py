@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from ..dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
-from ..entities import Weapon, Item, Shield, Armor
-from .armor_stand import ArmorStand
-from .weapon_stand import WeaponStand
-from ..utils import Armor_Slot, Inventory_Result, WeaponSlot
+from dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
+from entities import Weapon, Item, Shield, Armor
+from armor_stand import ArmorStand
+from weapon_stand import WeaponStand
+from utils import Armor_Slot, Inventory_Result, WeaponSlot
 from uuid import UUID
 
 class Inventory:
@@ -349,12 +349,12 @@ class Inventory:
 
     def buy(self, item: Item) -> bool:
         """Buy a shallow copy of an item if its price is affordable."""
-        pass
+        return False
 
     def sell(self, item: Item) -> bool:
         """Sell the first carried item with the given name at a durability-adjusted price."""
-        pass
+        return False
 
     def trash(self, item: Item) -> bool:
         """Discard the item if present and report whether it was removed."""
-        pass
+        return False

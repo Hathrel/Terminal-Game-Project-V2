@@ -2,10 +2,10 @@
 
 from progression import Progression
 from stats import StatBlock
-from .entity import Entity
+from entity import Entity
 from utils import Controller_Type
 from equipment import Inventory
-from ..world import AgingEntity
+from world import AgingEntity
 
 class Human(Entity, AgingEntity):
     """A human character with attributes, health, and an inventory."""
