@@ -202,7 +202,7 @@ Permanent death is another possible career outcome.
 
 A gladiator must remain active throughout their career to qualify for the permanent career archive.
 
-**Rule: At least 10 fights per year.**
+**Rule: Three fights per full year, prorated by entry season.**
 
 Each gladiator has:
 
@@ -213,7 +213,7 @@ Each gladiator has:
 At the end of each calendar year:
 
 1. Determine the required fight quota.
-2. Compare the gladiator's completed fights against that quota.
+2. Compare the gladiator's completed fights against that quota. Count one accepted queued or active bout as committed progress so arena congestion cannot cause a forfeiture.
 3. If the quota is missed, permanently set archive eligibility to `False`.
 4. Reset the annual fight counter.
 
@@ -223,14 +223,12 @@ Once disqualified, a gladiator can never regain eligibility, regardless of subse
 
 The first year's quota depends on the season the gladiator enters the stable.
 
-A gladiator entering in **Winter requires only 5 fights**.
-
-The precise quotas for other entry seasons remain to be finalized.
+A gladiator entering in **Spring requires 3 fights**, **Summer requires 2**, **Autumn requires 2**, and **Winter requires 1**. These values follow the measured throughput of one finite arena, including travel, reporting, recovery, and real-time bouts.
 
 ### **Consequences**
 
-- A gladiator who fights 100 times one year but misses the next year's quota is permanently disqualified.
-- A gladiator who consistently fights 10 times per year remains eligible.
+- A gladiator who greatly exceeds the quota one year but misses the next year's quota is permanently disqualified.
+- A full-year gladiator who consistently fights three times per year remains eligible.
 - Cowardly gladiators may survive to retirement without qualifying for historical recognition.
 - Retirement is possible regardless of archive eligibility.
 

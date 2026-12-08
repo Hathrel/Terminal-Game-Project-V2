@@ -57,7 +57,7 @@ def save_game(game: GameState, path: str | Path):
     save_path = Path(path)
     save_path.parent.mkdir(parents=True, exist_ok=True)
     data = {
-        "version": 2,
+        "version": 4,
         "calendar": TimeKeeping.snapshot(),
         "player_id": str(game.player.id),
         "gladiators": [_serialize_human(fighter, game) for fighter in game.gladiators],
@@ -82,6 +82,9 @@ def save_game(game: GameState, path: str | Path):
             for challenger_id, refuser_ids
             in game.challenge_refusals_this_year.items()
         ],
+        "carried_annual_commitments": [
+            str(fighter_id) for fighter_id in game.carried_annual_commitments
+        ],
         "market": {
             "stock": [_serialize_item(item) for item in game.catalog],
             "refresh_turn": game.market_refresh_turn
@@ -91,10 +94,18 @@ def save_game(game: GameState, path: str | Path):
                 "first_id": str(bout.first.id),
                 "second_id": str(bout.second.id),
                 "player_bout": bout.player_bout,
-                "called": bout.called
+                "called": bout.called,
+                "organizer_bout": bout.organizer_bout,
+                "called_at": bout.called_at,
+                "report_deadline": bout.report_deadline
             }
             for bout in game.bout_queue
         ],
+        "arena_master": {
+            "year": game.arena_master_season[0],
+            "season": game.arena_master_season[1],
+            "cards_scheduled": game.arena_master_cards_scheduled
+        },
         "active_bout": _serialize_active_bout(game)
     }
     save_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -108,7 +119,7 @@ def load_game(path: str | Path) -> GameState:
     save_path = Path(path)
     data = json.loads(save_path.read_text(encoding="utf-8"))
     save_version = data.get("version", 1)
-    if save_version not in (1, 2):
+    if save_version not in (1, 2, 3, 4):
         raise ValueError("Unsupported save version.")
 
     calendar = data["calendar"]
@@ -132,10 +143,10 @@ def load_game(path: str | Path) -> GameState:
     player_id = UUID(data["player_id"])
     player = next(fighter for fighter in gladiators if fighter.id == player_id)
     game = GameState(player, gladiators)
-    if save_version == 1:
-        # Version-one careers were judged against a forty-turn year. The arena's
-        # queue, travel, and recovery made ten bouts an unreasonable requirement,
-        # so living careers receive a clean ledger under the longer calendar.
+    if save_version < 4:
+        # Earlier careers were judged against quotas the finite arena could not
+        # physically supply. Living careers receive a clean historical ledger;
+        # completed careers and permanent records are left untouched.
         for fighter in game.active_gladiators:
             fighter.archive_eligible = True
     game.finished = data.get("finished", False)
@@ -178,13 +189,41 @@ def load_game(path: str | Path) -> GameState:
         }
         for item in data.get("challenge_refusals_this_year", [])
     }
+    game.carried_annual_commitments = {
+        UUID(fighter_id)
+        for fighter_id in data.get("carried_annual_commitments", [])
+        if fighter_id in fighters_by_id
+    }
     for bout_data in data.get("bout_queue", []):
+        called = bout_data.get("called", False)
+        called_at = bout_data.get("called_at")
+        report_deadline = bout_data.get("report_deadline")
+        if called and called_at is None:
+            called_at = game._world_turn_number()
+            report_deadline = called_at + 2
         game.bout_queue.append(ScheduledBout(
-            fighters_by_id[bout_data["first_id"]],
-            fighters_by_id[bout_data["second_id"]],
-            bout_data.get("player_bout", False),
-            bout_data.get("called", False)
+            first=fighters_by_id[bout_data["first_id"]],
+            second=fighters_by_id[bout_data["second_id"]],
+            player_bout=bout_data.get("player_bout", False),
+            called=called,
+            organizer_bout=bout_data.get("organizer_bout", False),
+            called_at=called_at,
+            report_deadline=report_deadline
         ))
+
+    arena_master = data.get("arena_master")
+    if arena_master is not None:
+        game.arena_master_season = (
+            arena_master.get("year", TimeKeeping.year()),
+            arena_master.get("season", TimeKeeping.season(True))
+        )
+        game.arena_master_cards_scheduled = arena_master.get("cards_scheduled", 0)
+    else:
+        # Do not ambush a legacy career with retroactive cards immediately on load.
+        game.arena_master_season = (TimeKeeping.year(), TimeKeeping.season(True))
+        game.arena_master_cards_scheduled = sum(
+            TimeKeeping.turn() >= turn for turn in (5, 15)
+        )
 
     active_data = data.get("active_bout")
     if active_data is not None:

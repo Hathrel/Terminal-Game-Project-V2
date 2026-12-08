@@ -1120,9 +1120,11 @@ class PygameGame:
         location = self.game.locations.location_of(fighter)
         status = "retired" if fighter.retired else "dead" if not fighter.alive else "active"
         armor = [item.name for item in fighter.inventory.armor.equipped]
+        commitment = self.game.annual_commitment_credit(fighter)
+        commitment_note = "; includes one committed bout" if commitment else ""
         return [
             f"Status: {status}; archive eligible: {'yes' if fighter.archive_eligible else 'no'}",
-            f"Annual fights {fighter.annual_fights}/{self.game.annual_fight_requirement(fighter)}; unique refusals {self.game.annual_refusal_count(fighter)}",
+            f"Annual fight progress {self.game.annual_fight_progress(fighter)}/{self.game.annual_fight_requirement(fighter)}{commitment_note}; unique refusals {self.game.annual_refusal_count(fighter)}",
             f"Age {fighter.age}; {fighter.age_condition}; physical modifier {fighter.physical_age_modifier:+d}",
             f"Level {fighter.progression.level}; experience {fighter.progression.current_experience}/{fighter.progression.next_level_requirement}",
             f"Health {fighter.current_health}/{fighter.max_health}; location: {location.name if location else 'none'}",
@@ -1349,9 +1351,14 @@ class PygameGame:
         self.list_offset = min(self.list_offset, max(0, len(self.game.bout_queue) - visible_count))
         scheduled = list(enumerate(self.game.bout_queue, 1))
         for position, bout in scheduled[self.list_offset:self.list_offset + visible_count]:
-            called = " · CALLED" if bout.called else ""
+            authority = " · ARENA MASTER" if bout.organizer_bout else " · EXHIBITION"
+            called = (
+                f" · CALLED BY {self.game.calendar_label(bout.report_deadline)}"
+                if bout.called and bout.report_deadline is not None else ""
+            )
             line = self.font_subheading.render(
-                f"{position}. {bout.first.name} against {bout.second.name}{called}", True, self.INK
+                f"{position}. {bout.first.name} against {bout.second.name}"
+                f"{authority}{called}", True, self.INK
             )
             self.screen.blit(line, (box.x + 45, y))
             y += 42
@@ -1489,6 +1496,8 @@ class PygameGame:
         cost = self.game.freedom_cost(player)
         eligible = player.age >= 50 or player.inventory.money >= cost
         method = "Retirement is yours by age." if player.age >= 50 else f"Freedom costs {cost} coins."
+        commitment = self.game.annual_commitment_credit(player)
+        commitment_note = " (includes one committed bout)" if commitment else ""
         y = self._overlay_title(box, "CAREER", method)
         facts = (
             f"Age: {player.age} ({player.age_condition})",
@@ -1497,7 +1506,7 @@ class PygameGame:
             f"Level: {player.progression.level}",
             f"Career earnings: {player.career_earnings} coins",
             f"Current purse: {player.inventory.money} coins",
-            f"Annual fights: {player.annual_fights}/{self.game.annual_fight_requirement(player)} required",
+            f"Annual fight progress: {self.game.annual_fight_progress(player)}/{self.game.annual_fight_requirement(player)} required{commitment_note}",
             f"Unique challenge refusals this year: {self.game.annual_refusal_count(player)}",
             f"Historical eligibility: {'intact' if player.archive_eligible else 'forfeited'}"
         )

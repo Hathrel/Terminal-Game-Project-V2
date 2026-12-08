@@ -50,6 +50,12 @@ class PlayerBoutSession:
         scheduled = game.bout_queue[0]
         if not scheduled.called:
             raise RuntimeError("Your bout is next, but the arena officials have not called it yet.")
+        if (
+            scheduled.report_deadline is not None
+            and game._world_turn_number() > scheduled.report_deadline
+        ):
+            game._expire_overdue_bout()
+            raise RuntimeError("The reporting deadline has passed. The bout was forfeited.")
         gate = game.rooms["arena_gate"]
         if game.locations.location_of(game.player) is not gate:
             raise RuntimeError("Report to the Arena Gate before entering your called bout.")

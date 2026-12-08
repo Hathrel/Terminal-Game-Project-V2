@@ -183,6 +183,7 @@ class PlayerBoutSessionTests(unittest.TestCase):
         game.bout_queue[0].called = True
 
         session = PlayerBoutSession.from_called_bout(game, seed=41)
+        self.assertEqual(game.annual_commitment_credit(game.player), 1)
         with patch("game.game_state.randint", return_value=1):
             placed = game._npc_consider_wager(spectator)
 

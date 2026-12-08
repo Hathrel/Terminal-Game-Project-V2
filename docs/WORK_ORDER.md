@@ -104,12 +104,12 @@
 
 - [ ] Enforce exclusive use of the sacred arena sands. Treat group combat as a single occupying bout and allow active bouts to finish before starting another.
 - [ ] Resolve the organizer role and supported formats, including group battles and special tickets. Decide whether to add a storyteller controller.
-- [ ] Schedule obligatory organizer tickets by in-game day and time, notify the player when selected, and require selected gladiators to enter combat at the scheduled time subject to arena occupancy.
+- [x] Schedule two obligatory arena-master tickets per season, notify selected fighters, prioritize them over exhibitions after any live bout ends, and choose competitively interesting pairings from health, stats, armor, equipment, recent opponents, and career activity.
 - [ ] Define when the player transitions into combat if the sands are occupied at the scheduled time.
 - [ ] Award organizer payouts above voluntary exhibition payouts and settle the size of the premium.
 - [ ] Apply the original planning-sheet payout rules to voluntary exhibitions. Recover the payout specifications before setting values.
 - [ ] Create a roster ticket when an exhibition challenge is accepted. Permit either fighter to withdraw or switch opponents before the call, remove the old ticket, and create a replacement only after acceptance.
-- [ ] Start an action-based grace period on the exhibition call. Test the proposed three-action limit for reporting to the sands and choose the final deadline and small fine. On expiry, record a loss, award zero XP, and deduct the fine.
+- [x] Start the same two-turn reporting window whenever an exhibition or arena-master bout is called. Permit entry on the second turn; when the third begins, record an automatic loss for an absent fighter and award that fighter no XP, coin, or annual fight credit.
 - [ ] Give organizer tickets precedence after the active bout. Cancel queued exhibition tickets without penalty and require a new accepted challenge to put an exhibition back on the roster after the event.
 
 ## 8. Retirement, historical records, and dialogue
@@ -117,7 +117,7 @@
 - [ ] Offer retirement without a buyout from age 50 and purchasable freedom before age 50.
 - [ ] Set a buyout curve that declines with age and balance it against steel armor prices, earnings, replacement expenses, and prospective repair costs.
 - [ ] End active careers on retirement, buyout, or death. Apply the rules consistently to player and NPC gladiators.
-- [ ] Track annual completed fights, stable entry season, and permanent archive eligibility. Require 10 fights in a full year and five for a winter entrant’s first year. Set the remaining prorated quotas.
+- [x] Track annual completed fights, stable entry season, and permanent archive eligibility. Match the finite arena's measured throughput with quotas of three in a full year, then two, two, or one for later entrants. Credit an accepted or active bout delayed across year-end by the finite schedule.
 - [ ] Check quota at year-end, permanently disqualify careers that miss it, and reset annual counters without banking surplus fights. Allow retirement regardless of eligibility.
 - [ ] Archive eligible careers with name, age, final attributes and level, controller and personality, equipment, wins, losses and kills, career earnings and final wealth, duration, and career-ending reason. Decide how eligibility applies to death or retirement during a partial year.
 - [ ] Persist queryable world events for matches, yields, knockouts, deaths and executions, purchases and breakage, level-ups, and freedom and retirement. Preserve world events for every gladiator independently of archive eligibility.

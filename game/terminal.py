@@ -232,6 +232,8 @@ class TerminalGame:
         self._show_fighter(fighter)
 
     def _show_fighter(self, fighter):
+        commitment = self.game.annual_commitment_credit(fighter)
+        commitment_note = " (includes one committed bout)" if commitment else ""
         self.output(
             f"{fighter.name} | Age {fighter.age} | Level {fighter.progression.level}\n"
             f"HP {fighter.current_health}/{fighter.max_health} | Coins {fighter.inventory.money}\n"
@@ -242,8 +244,8 @@ class TerminalGame:
             f"Record {fighter.wins}-{fighter.losses}, Kills {fighter.kills} | "
             f"Streak {fighter.win_streak}, Purse {fighter.streak_purse} coins | "
             f"Unspent points {fighter.progression.bonus_points}\n"
-            f"Annual fights {fighter.annual_fights}/"
-            f"{self.game.annual_fight_requirement(fighter)} | "
+            f"Annual fight progress {self.game.annual_fight_progress(fighter)}/"
+            f"{self.game.annual_fight_requirement(fighter)}{commitment_note} | "
             f"Historical eligibility: {'intact' if fighter.archive_eligible else 'forfeited'} | "
             f"Unique refusals this year: {self.game.annual_refusal_count(fighter)}"
         )
@@ -377,8 +379,15 @@ class TerminalGame:
             return
         self.output("Upcoming bouts:")
         for position, bout in enumerate(self.game.bout_queue, 1):
-            called = " - CALLED" if bout.called else ""
-            self.output(f"  {position}. {bout.first.name} against {bout.second.name}{called}")
+            authority = " [ARENA MASTER]" if bout.organizer_bout else " [EXHIBITION]"
+            called = (
+                f" - CALLED; report by {self.game.calendar_label(bout.report_deadline)}"
+                if bout.called and bout.report_deadline is not None else ""
+            )
+            self.output(
+                f"  {position}. {bout.first.name} against {bout.second.name}"
+                f"{authority}{called}"
+            )
 
     def _watch(self):
         assert self.game is not None

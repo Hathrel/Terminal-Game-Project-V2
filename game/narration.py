@@ -1030,17 +1030,63 @@ class WorldNarrator:
                 f"The schedule gains another pairing. {actor} and {target} will take the sands "
                 f"in position {activity.detail}."
             ), "bout scheduled")]
-        if kind == ActivityType.BOUT_CALLED:
+        if kind == ActivityType.ARENA_CARD:
             return [pick((
-                f"A breathless arena runner finds you. \"Your bout with {actor} is called. "
-                "The sands are clear. Report to the Arena Gate.\"",
-                f"A runner pushes through the room and calls your name. \"{actor} is at the gate. "
-                "The official wants you there now.\"",
-                f"The gate clerk's messenger finds you at last. \"The bout with {actor} is next. "
-                "Arm yourself and report.\"",
-                f"A runner catches their breath against the doorway. \"The sands are ready for "
-                f"you and {actor}. Do not keep the crowd waiting.\""
-            ), "bout called")]
+                f"The arena master's seal strikes the schedule beside {actor} and {target}. "
+                "Their compulsory bout takes priority over the exhibitions already waiting.",
+                f"A herald reads the arena master's next pairing: {actor} against {target}. "
+                "No acceptance is requested; the names are moved to the head of the card.",
+                f"The gate clerk clears a place near the top of the tablet and writes {actor} "
+                f"against {target}. The arena master has ordered the match.",
+                f"An official pins the arena master's pairing over the exhibition list: "
+                f"{actor} and {target}, chosen for the crowd rather than their convenience."
+            ), "arena master card")]
+        if kind == ActivityType.BOUT_CALLED:
+            authority = "arena master's bout" if activity.amount else "exhibition bout"
+            if activity.observation == Observation.NOTIFIED:
+                return [pick((
+                    f"A breathless runner finds you. \"{actor} and {target}: your {authority} is "
+                    f"called. Report to the Arena Gate by {activity.detail}, or forfeit.\"",
+                    f"The gate clerk's messenger calls both names: {actor}, {target}. \"You have "
+                    f"two turns to report. The deadline is {activity.detail}. After that, you lose.\"",
+                    f"An official presses through the room and points toward the gate. \"{actor} "
+                    f"against {target}, called now. Be at the arch no later than {activity.detail}.\"",
+                    f"A runner finds you with the arena's final courtesy: a warning. \"{actor} and "
+                    f"{target} report by {activity.detail}. A missing fighter forfeits and earns nothing.\""
+                ), "player bout called")]
+            return [pick((
+                f"A runner calls for {actor} and {target}. Their {authority} must begin after both "
+                f"report to the gate, no later than {activity.detail}.",
+                f"The gate clerk sends word for {actor} and {target}: two turns to report for their "
+                f"{authority}, or the absent fighter forfeits.",
+                f"An official reads {actor} against {target} from the tablet and gives them until "
+                f"{activity.detail} to reach the gate."
+            ), "observed bout called")]
+        if kind == ActivityType.BOUT_POSTPONED:
+            return [pick((
+                f"The arena master's new card pushes {actor} and {target} down the schedule. Their "
+                "earlier call is withdrawn; they will receive a fresh reporting window later.",
+                f"A clerk strikes the call beside {actor} and {target} without erasing their bout. "
+                "An arena-master pairing has taken precedence.",
+                f"Word comes from the gate: {actor} and {target} remain scheduled, but their "
+                "exhibition has been postponed and is no longer under its old deadline."
+            ), "bout postponed")]
+        if kind == ActivityType.BOUT_FORFEIT:
+            if activity.detail == "double":
+                return [pick((
+                    f"The deadline passes with neither {actor} nor {target} at the gate. The clerk "
+                    "records a loss for each; neither receives coin, experience, or annual credit.",
+                    f"The final call for {actor} and {target} goes unanswered. Both names are marked "
+                    "forfeit, with nothing earned and no fight credited."
+                ), "double forfeit")]
+            return [pick((
+                f"{actor} fails to report before the final call. The clerk awards {target} the "
+                f"forfeit and records {actor}'s loss; the absent fighter earns nothing.",
+                f"The reporting window closes without {actor}. {target} receives the decision, "
+                f"while {actor} takes an automatic loss with no coin, experience, or fight credit.",
+                f"The official calls {actor}'s name one last time, then turns the tablet over to "
+                f"{target}. It is a forfeit loss, and absence earns nothing."
+            ), "single forfeit")]
         if kind == ActivityType.DEPART_FOR_BOUT:
             if activity.target is not None:
                 return [pick((

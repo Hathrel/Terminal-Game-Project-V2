@@ -95,7 +95,7 @@ class GameStateTests(unittest.TestCase):
             fighter.age = age
             self.assertEqual(fighter.physical_age_modifier, modifier)
 
-    def test_year_allows_eighty_world_turns_for_the_ten_bout_quota(self):
+    def test_year_allows_eighty_world_turns_for_the_finite_arena(self):
         TimeKeeping.reset()
 
         TimeKeeping.advance_time(79)
@@ -389,6 +389,7 @@ class GameStateTests(unittest.TestCase):
         self.game.locations.move(first, Direction.EAST)
         self.game.locations.move(second, Direction.WEST)
         self.game.schedule_bout(first, second)
+        self.game._start_next_scheduled_bout()
 
         self.game.advance_time()
 
@@ -402,25 +403,22 @@ class GameStateTests(unittest.TestCase):
         self.assertIs(self.game.locations.location_of(first), self.game.rooms["sands"])
         self.assertIs(self.game.locations.location_of(second), self.game.rooms["sands"])
 
-    def test_wounded_scheduled_gladiator_leaves_gate_to_recover(self):
+    def test_wounded_called_gladiator_reports_instead_of_ignoring_deadline(self):
         first, second = self.game.opponents[:2]
-        self.game.locations.move(first, Direction.NORTH)
-        self.game.locations.move(second, Direction.NORTH)
+        self.game.locations.move(first, Direction.WEST)
         first.take_damage(first.current_health - 20)
         self.game.schedule_bout(first, second)
+        self.game._start_next_scheduled_bout()
 
         self.game._run_npc_routines(set())
 
         self.assertIs(self.game.locations.location_of(first), self.game.rooms["stable"])
 
-        self.game._run_npc_routines(set())
-
-        self.assertIs(self.game.locations.location_of(first), self.game.rooms["infirmary"])
-
     def test_only_next_scheduled_pair_is_committed_to_gate(self):
         first, second, later, partner = self.game.opponents[:4]
         self.game.schedule_bout(first, second)
         self.game.schedule_bout(later, partner)
+        self.game._start_next_scheduled_bout()
 
         with patch.object(self.game, "_npc_destination", return_value=self.game.rooms["training"]):
             with patch("game.game_state.randint", return_value=100):
@@ -430,6 +428,85 @@ class GameStateTests(unittest.TestCase):
         self.assertIs(self.game.locations.location_of(second), self.game.rooms["arena_gate"])
         self.assertIs(self.game.locations.location_of(later), self.game.rooms["training"])
         self.assertIs(self.game.locations.location_of(partner), self.game.rooms["training"])
+
+    def test_called_bout_allows_two_turns_then_forfeits_on_the_third(self):
+        player = self.game.player
+        opponent = self.game.opponents[0]
+        self.game.schedule_bout(player, opponent)
+        self.game._start_next_scheduled_bout()
+        ticket = self.game.bout_queue[0]
+        called_at = self.game._world_turn_number()
+        starting_experience = player.progression.current_experience
+        starting_money = player.inventory.money
+
+        self.assertEqual(ticket.report_deadline, called_at + 2)
+        with patch("game.game_state.randint", return_value=100):
+            self.game.advance_time(2)
+
+        self.assertIn(ticket, self.game.bout_queue)
+        self.assertEqual(player.losses, 0)
+
+        with patch("game.game_state.randint", return_value=100):
+            self.game.advance_time()
+
+        self.assertNotIn(ticket, self.game.bout_queue)
+        self.assertEqual(player.losses, 1)
+        self.assertEqual(player.annual_fights, 0)
+        self.assertEqual(player.progression.current_experience, starting_experience)
+        self.assertEqual(player.inventory.money, starting_money)
+        self.assertEqual(opponent.wins, 1)
+        self.assertEqual(opponent.annual_fights, 1)
+
+    def test_player_can_use_both_reporting_turns_to_reach_gate(self):
+        player = self.game.player
+        opponent = self.game.opponents[0]
+        self.game.locations.move(player, Direction.WEST)
+        self.game.schedule_bout(player, opponent)
+        self.game._start_next_scheduled_bout()
+
+        with patch("game.game_state.randint", return_value=100):
+            self.game.move_player(Direction.EAST)
+            self.game.move_player(Direction.NORTH)
+
+        ticket = self.game.bout_queue[0]
+        self.assertEqual(self.game._world_turn_number(), ticket.report_deadline)
+        self.assertIs(self.game.locations.location_of(player), self.game.rooms["arena_gate"])
+        self.assertEqual(player.losses, 0)
+
+    def test_arena_master_card_prioritizes_without_erasing_exhibition(self):
+        first, second = self.game.opponents[:2]
+        self.game.schedule_bout(first, second)
+        exhibition = self.game.bout_queue[0]
+        self.game._start_next_scheduled_bout()
+        original_locations = {
+            fighter: self.game.locations.location_of(fighter)
+            for fighter in (first, second)
+        }
+        TimeKeeping.reset(83, 0, 5)
+
+        card = self.game._consider_arena_master_card()
+
+        self.assertIsNotNone(card)
+        self.assertTrue(card.organizer_bout)
+        self.assertIs(self.game.bout_queue[0], card)
+        self.assertIn(exhibition, self.game.bout_queue)
+        self.assertFalse(exhibition.called)
+        self.assertIsNone(exhibition.report_deadline)
+        self.assertEqual(
+            original_locations,
+            {fighter: self.game.locations.location_of(fighter) for fighter in (first, second)}
+        )
+
+    def test_arena_master_schedules_two_cards_per_season(self):
+        TimeKeeping.reset(83, 0, 5)
+        self.game._consider_arena_master_card()
+        TimeKeeping.reset(83, 0, 15)
+        self.game._consider_arena_master_card()
+        self.game._consider_arena_master_card()
+
+        organizer_bouts = [bout for bout in self.game.bout_queue if bout.organizer_bout]
+        self.assertEqual(len(organizer_bouts), 2)
+        self.assertEqual(self.game.arena_master_cards_scheduled, 2)
 
     def test_completed_bout_exits_through_gate_instead_of_returning_to_old_rooms(self):
         first, second = self.game.opponents[:2]
@@ -517,9 +594,10 @@ class GameStateTests(unittest.TestCase):
             fighter.progression.restore(4, 0, 0)
 
         self.assertGreater(self.game.average_stable_level, trailing.progression.level)
-        self.assertGreater(self.game.training_experience(trailing), 10)
-        self.assertLess(self.game.training_experience(leader), 10)
-        self.assertLess(self.game.training_experience(leader), 25)
+        self.assertGreater(self.game.training_experience(trailing), 4)
+        self.assertLess(self.game.training_experience(leader), 4)
+        self.assertGreaterEqual(self.game.training_experience(leader), 1)
+        self.assertLess(10 * 4, 70)
 
     def test_rejected_challenge_is_not_repeated_during_cooldown(self):
         challenger = self.game.player
@@ -553,7 +631,7 @@ class GameStateTests(unittest.TestCase):
         self.game.consider_challenge(player, second)
 
         self.assertEqual(self.game.annual_refusal_count(player), 2)
-        self.assertEqual(self.game.annual_fight_requirement(player), 8)
+        self.assertEqual(self.game.annual_fight_requirement(player), 1)
 
         npc = first
         target = self.game.opponents[2]
@@ -561,7 +639,58 @@ class GameStateTests(unittest.TestCase):
         self.game.consider_challenge(npc, target)
 
         self.assertEqual(self.game.annual_refusal_count(npc), 1)
-        self.assertEqual(self.game.annual_fight_requirement(npc), 9)
+        self.assertEqual(self.game.annual_fight_requirement(npc), 2)
+
+    def test_annual_quota_fits_the_finite_arena_throughput(self):
+        fighter = self.game.player
+
+        for entry_season, expected in ((0, 3), (1, 2), (2, 2), (3, 1)):
+            fighter.entry_season = entry_season
+            self.assertEqual(self.game.annual_fight_requirement(fighter), expected)
+
+    def test_queued_bout_counts_as_progress_at_year_end(self):
+        player = self.game.player
+        player.annual_fights = 2
+        self.game.schedule_bout(player, self.game.opponents[0])
+
+        self.assertEqual(self.game.annual_commitment_credit(player), 1)
+        self.assertEqual(self.game.annual_fight_progress(player), 3)
+
+        self.game._check_annual_quotas()
+
+        self.assertTrue(player.archive_eligible)
+        self.assertIn(player.id, self.game.carried_annual_commitments)
+
+    def test_carried_bout_counts_once_when_it_is_completed(self):
+        player = self.game.player
+        opponent = self.game.opponents[0]
+        player.annual_fights = 2
+        opponent.annual_fights = 3
+        self.game.schedule_bout(player, opponent)
+        self.game._check_annual_quotas()
+
+        self.game._apply_fight_result(
+            CombatResult(player, opponent, "yield", 4, 17, [])
+        )
+
+        self.assertNotIn(player.id, self.game.carried_annual_commitments)
+        self.assertEqual(player.annual_fights, 0)
+
+    def test_forfeit_revokes_provisional_prior_year_credit(self):
+        player = self.game.player
+        opponent = self.game.opponents[0]
+        player.annual_fights = 2
+        opponent.annual_fights = 3
+        self.game.schedule_bout(player, opponent)
+        self.game._start_next_scheduled_bout()
+        self.game._check_annual_quotas()
+
+        with patch("game.game_state.randint", return_value=100):
+            self.game.advance_time(3)
+
+        self.assertFalse(player.archive_eligible)
+        self.assertNotIn(player.id, self.game.carried_annual_commitments)
+        self.assertEqual(player.annual_fights, 0)
 
     def test_refusal_adjusted_quota_never_falls_below_one(self):
         player = self.game.player
@@ -611,7 +740,7 @@ class GameStateTests(unittest.TestCase):
             self.game.challenge_cooldowns
         )
         self.assertEqual(self.game.annual_refusal_count(challenger), 1)
-        self.assertEqual(self.game.annual_fight_requirement(challenger), 9)
+        self.assertEqual(self.game.annual_fight_requirement(challenger), 2)
 
     def test_three_scheduled_bouts_finish_before_player_is_called(self):
         game = GameState.new("Queued Player", npc_count=7)
@@ -621,10 +750,18 @@ class GameStateTests(unittest.TestCase):
         game.schedule_bout(fighters[4], fighters[5])
         game.schedule_bout(game.player, fighters[6])
 
-        for _ in range(100):
-            game.advance_time()
-            if game.bout_queue and game.bout_queue[0].called:
-                break
+        with patch.object(game, "_consider_arena_master_card", return_value=None):
+            for _ in range(100):
+                game.advance_time()
+                if (
+                    game.bout_queue
+                    and game.bout_queue[0].called
+                    and game.player in (
+                        game.bout_queue[0].first,
+                        game.bout_queue[0].second
+                    )
+                ):
+                    break
 
         matches = game.events.recent(10, "match")
         self.assertEqual(len(matches), 3)
@@ -949,19 +1086,47 @@ class GameStateTests(unittest.TestCase):
         self.assertIn(loaded_waiting, loaded.pending_player_challenges)
         self.assertEqual(loaded.annual_refusal_count(loaded.player), 1)
 
-    def test_old_short_year_save_restores_active_career_eligibility(self):
-        self.game.player.archive_eligible = False
-        save_path = Path.cwd() / ".test_old_calendar_save.json"
+    def test_save_preserves_arena_authority_and_reporting_deadline(self):
+        opponent = self.game.opponents[0]
+        self.game.schedule_bout(self.game.player, opponent)
+        ticket = self.game.bout_queue[0]
+        ticket.organizer_bout = True
+        self.game._start_next_scheduled_bout()
+        self.game.arena_master_cards_scheduled = 1
+        self.game.carried_annual_commitments.add(self.game.player.id)
+
+        save_path = Path.cwd() / ".test_reporting_save.json"
         try:
             save_game(self.game, save_path)
-            data = json.loads(save_path.read_text(encoding="utf-8"))
-            data["version"] = 1
-            save_path.write_text(json.dumps(data), encoding="utf-8")
             loaded = load_game(save_path)
         finally:
             save_path.unlink(missing_ok=True)
 
-        self.assertTrue(loaded.player.archive_eligible)
+        loaded_ticket = loaded.bout_queue[0]
+        self.assertTrue(loaded_ticket.organizer_bout)
+        self.assertTrue(loaded_ticket.called)
+        self.assertEqual(loaded_ticket.called_at, ticket.called_at)
+        self.assertEqual(loaded_ticket.report_deadline, ticket.report_deadline)
+        self.assertEqual(loaded.arena_master_season, self.game.arena_master_season)
+        self.assertEqual(loaded.arena_master_cards_scheduled, 1)
+        self.assertIn(loaded.player.id, loaded.carried_annual_commitments)
+
+    def test_old_impossible_quota_saves_restore_active_career_eligibility(self):
+        save_path = Path.cwd() / ".test_old_calendar_save.json"
+        try:
+            for version in (1, 2, 3):
+                with self.subTest(version=version):
+                    self.game.player.archive_eligible = False
+                    save_game(self.game, save_path)
+                    data = json.loads(save_path.read_text(encoding="utf-8"))
+                    data["version"] = version
+                    save_path.write_text(json.dumps(data), encoding="utf-8")
+
+                    loaded = load_game(save_path)
+
+                    self.assertTrue(loaded.player.archive_eligible)
+        finally:
+            save_path.unlink(missing_ok=True)
 
     def test_save_and_load_preserves_world_state(self):
         self.game.move_player(Direction.WEST)

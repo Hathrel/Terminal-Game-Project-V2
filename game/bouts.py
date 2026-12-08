@@ -15,6 +15,21 @@ class ScheduledBout:
     second: Human
     player_bout: bool = False
     called: bool = False
+    organizer_bout: bool = False
+    called_at: int | None = None
+    report_deadline: int | None = None
+
+    def call(self, world_turn: int, grace_turns: int = 2) -> None:
+        """Notify both fighters and start their shared reporting clock."""
+        self.called = True
+        self.called_at = world_turn
+        self.report_deadline = world_turn + grace_turns
+
+    def postpone(self) -> None:
+        """Suspend a call displaced by a higher-priority arena card."""
+        self.called = False
+        self.called_at = None
+        self.report_deadline = None
 
 
 @dataclass

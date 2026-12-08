@@ -42,10 +42,13 @@ NEWCOMER_BASE_CHANCE = 2
 MAX_NEWCOMERS_PER_ROUND = 4
 STREAK_PURSE_PER_WIN = 15
 MARKET_REFRESH_TURNS = 6
-TRAINING_BASE_EXPERIENCE = 10
-TRAINING_LEVEL_ADJUSTMENT = 2
+TRAINING_BASE_EXPERIENCE = 4
+TRAINING_LEVEL_ADJUSTMENT = 1
 SPECTATOR_ROUNDS_PER_EXPERIENCE = 4
 SPECTATOR_EXPERIENCE_CAP = 3
+ANNUAL_FIGHT_REQUIREMENTS = {0: 3, 1: 2, 2: 2, 3: 1}
+REPORTING_GRACE_TURNS = 2
+ARENA_MASTER_CARD_TURNS = (5, 15)
 
 ARMOR_SLOT_BY_TYPE = {
     Helmet: (Armor_Slot.HEAD, "head_slot"),
@@ -115,6 +118,9 @@ class GameState:
         self.challenge_cooldowns: dict[tuple, int] = {}
         self.pending_player_challenges: list[Human] = []
         self.challenge_refusals_this_year: dict[UUID, set[UUID]] = {}
+        self.carried_annual_commitments: set[UUID] = set()
+        self.arena_master_season = (TimeKeeping.year(), TimeKeeping.season(True))
+        self.arena_master_cards_scheduled = 0
 
     @classmethod
     def new(cls, player_name: str, age: int = 20, npc_count: int = 7) -> GameState:
@@ -477,13 +483,17 @@ class GameState:
             return
 
         self._advancing = True
-        starting_year = TimeKeeping.year()
         try:
             for _ in range(max(actions, 0)):
+                previous_year = TimeKeeping.year()
                 ages_before = {
                     fighter.id: fighter.age for fighter in self.active_gladiators
                 }
                 TimeKeeping.advance_time()
+                if TimeKeeping.year() != previous_year:
+                    # Judge the year before anyone can earn credit in the new one.
+                    # A genuinely queued or active bout still counts as a commitment.
+                    self._check_annual_quotas()
                 birthdays = [
                     fighter for fighter in self.active_gladiators
                     if fighter.age > ages_before.get(fighter.id, fighter.age)
@@ -503,22 +513,21 @@ class GameState:
                     and not fighter.retired
                     and self.locations.location_of(fighter) is player_location
                 ]
-                bout_was_active = self.active_bout is not None
-                if bout_was_active and progress_active_bout:
+                self._consider_arena_master_card()
+                if self.active_bout is not None and progress_active_bout:
                     self._advance_active_bout()
+
+                self._expire_overdue_bout()
 
                 acted = self._try_npc_challenge()
                 self._run_npc_routines(acted)
 
                 sands = self.rooms["sands"]
                 assert isinstance(sands, ArenaSands)
-                if not bout_was_active and self.active_bout is None and not sands.active_bout:
+                if self.active_bout is None and not sands.active_bout:
                     self._start_next_scheduled_bout()
 
                 self._consider_npc_retirement()
-
-            if TimeKeeping.year() != starting_year:
-                self._check_annual_quotas()
         finally:
             self._advancing = False
             app_logger().debug("World advanced to=%s", TimeKeeping.snapshot())
@@ -566,6 +575,181 @@ class GameState:
             len(self.bout_queue), first.name, second.name
         )
         return len(self.bout_queue)
+
+    def _consider_arena_master_card(self) -> ScheduledBout | None:
+        """Schedule each due compulsory card, retrying later if no pair exists."""
+        season = (TimeKeeping.year(), TimeKeeping.season(True))
+        if season != self.arena_master_season:
+            self.arena_master_season = season
+            self.arena_master_cards_scheduled = 0
+
+        due = sum(
+            TimeKeeping.turn() >= scheduled_turn
+            for scheduled_turn in ARENA_MASTER_CARD_TURNS
+        )
+        arranged = None
+        while self.arena_master_cards_scheduled < due:
+            arranged = self._arrange_arena_master_bout()
+            if arranged is None:
+                break
+            self.arena_master_cards_scheduled += 1
+        return arranged
+
+    def _arrange_arena_master_bout(self) -> ScheduledBout | None:
+        """Choose an even, healthy, appealing compulsory pairing."""
+        occupied = set()
+        if self.live_bout is not None:
+            occupied.update((self.live_bout.first, self.live_bout.second))
+        candidates = [
+            fighter for fighter in self.active_gladiators
+            if fighter not in occupied and fighter.conscious_alive
+        ]
+        if len(candidates) < 2:
+            return None
+
+        committed = {
+            fighter
+            for bout in self.bout_queue
+            for fighter in (bout.first, bout.second)
+        }
+        uncommitted = [fighter for fighter in candidates if fighter not in committed]
+        selection_pool = uncommitted if len(uncommitted) >= 2 else candidates
+        existing_pairs = {
+            frozenset((bout.first.id, bout.second.id)) for bout in self.bout_queue
+        }
+        pairs = [
+            (first, second)
+            for index, first in enumerate(selection_pool)
+            for second in selection_pool[index + 1:]
+        ]
+        fresh_pairs = [
+            pair for pair in pairs
+            if frozenset((pair[0].id, pair[1].id)) not in existing_pairs
+        ]
+        if fresh_pairs:
+            pairs = fresh_pairs
+        if not pairs:
+            return None
+
+        scores = {
+            pair: self._arena_master_match_score(*pair)
+            for pair in pairs
+        }
+        best_score = max(scores.values())
+        first, second = choice([
+            pair for pair, score in scores.items() if score == best_score
+        ])
+        ticket = ScheduledBout(
+            first,
+            second,
+            first is self.player or second is self.player,
+            organizer_bout=True
+        )
+        insert_at = next(
+            (
+                index for index, queued in enumerate(self.bout_queue)
+                if not queued.organizer_bout
+            ),
+            len(self.bout_queue)
+        )
+        displaced = [
+            queued for queued in self.bout_queue[insert_at:]
+            if queued.called
+        ]
+        for queued in displaced:
+            queued.postpone()
+            self._emit_activity(
+                ActivityType.BOUT_POSTPONED,
+                queued.first,
+                origin=self.locations.location_of(queued.first),
+                target=queued.second
+            )
+            app_logger().info(
+                "Exhibition postponed first=%s second=%s reason=arena_master_priority",
+                queued.first.name,
+                queued.second.name
+            )
+        self.bout_queue.insert(insert_at, ticket)
+        self._record(
+            "arena_card",
+            f"The arena master ordered {first.name} to fight {second.name}.",
+            first,
+            second
+        )
+        self._emit_activity(
+            ActivityType.ARENA_CARD,
+            first,
+            origin=self.rooms["arena_gate"],
+            target=second,
+            detail=str(insert_at + 1),
+            amount=best_score
+        )
+        app_logger().info(
+            "Arena master card first=%s second=%s score=%s position=%s",
+            first.name,
+            second.name,
+            best_score,
+            insert_at + 1
+        )
+        return ticket
+
+    def _arena_master_match_score(self, first: Human, second: Human) -> int:
+        """Rate competitive balance, readiness, spectacle, and neglected careers."""
+        def health_percent(fighter: Human) -> int:
+            return fighter.current_health * 100 // max(fighter.max_health, 1)
+
+        def effective_power(fighter: Human) -> int:
+            stats = fighter.stats.as_dict()
+            physical = (
+                stats["strength"] * 3
+                + stats["dexterity"] * 3
+                + stats["agility"] * 3
+                + stats["fortitude"] * 2
+                + stats["luck"]
+            )
+            return (
+                fighter.progression.level * 12
+                + physical
+                + equipment_rating(fighter)
+                + health_percent(fighter) // 3
+                + fighter.physical_age_modifier * 3
+            )
+
+        first_health = health_percent(first)
+        second_health = health_percent(second)
+        power_gap = abs(effective_power(first) - effective_power(second))
+        readiness = min(first_health, second_health)
+        spectacle = (
+            min(first.progression.level, second.progression.level) * 4
+            + (equipment_rating(first) + equipment_rating(second)) // 3
+            + first.win_streak * 3
+            + second.win_streak * 3
+        )
+        first_need = max(
+            0, self.annual_fight_requirement(first) - first.annual_fights
+        )
+        second_need = max(
+            0, self.annual_fight_requirement(second) - second.annual_fights
+        )
+        # A card should pull neglected careers into the arena without blindly
+        # matching the weakest fighter against the strongest. Reward covering
+        # two under-active careers, then let competitive balance decide among them.
+        neglected = (
+            min(first_need, second_need) * 80
+            + (first_need + second_need) * 35
+        )
+        recent_rematch = any(
+            event.category == "match"
+            and {first.name, second.name}.issubset(event.participants)
+            for event in self.events.recent(12, "match")
+        )
+        return (
+            readiness * 3
+            + spectacle
+            + neglected
+            - power_gap * 5
+            - (80 if recent_rematch else 0)
+        )
 
     def consider_challenge(self, challenger: Human, opponent: Human):
         """Resolve a challenge and remember a refusal for the challenger."""
@@ -627,6 +811,15 @@ class GameState:
             * TimeKeeping.SEASON_LENGTH
         ) + snapshot["turn"]
 
+    @staticmethod
+    def calendar_label(world_turn: int) -> str:
+        """Render an absolute world turn as a readable reporting deadline."""
+        zero_based = max(0, world_turn - 1)
+        year_length = TimeKeeping.SEASON_LENGTH * 4
+        year, within_year = divmod(zero_based, year_length)
+        season, turn = divmod(within_year, TimeKeeping.SEASON_LENGTH)
+        return f"Year {year}, {TimeKeeping.SEASON_MAP[season]}, turn {turn + 1}"
+
     def market_turns_until_refresh(self) -> int:
         """Return how many world turns remain before the merchant changes stock."""
         return max(0, self.market_refresh_turn - self._world_turn_number())
@@ -663,6 +856,12 @@ class GameState:
             raise RuntimeError("Your bout has not yet reached the front of the schedule.")
         if not self.bout_queue[0].called:
             raise RuntimeError("Your bout is next, but the arena officials have not called it yet.")
+        if (
+            self.bout_queue[0].report_deadline is not None
+            and self._world_turn_number() > self.bout_queue[0].report_deadline
+        ):
+            self._expire_overdue_bout()
+            raise RuntimeError("The reporting deadline has passed. The bout was forfeited.")
         if self.locations.location_of(self.player) is not self.rooms["arena_gate"]:
             raise RuntimeError("Report to the Arena Gate before entering your called bout.")
         scheduled = self.bout_queue.pop(0)
@@ -1084,7 +1283,7 @@ class GameState:
         return purse_appeal + visible_vulnerability + gear_advantage - level_gap * 30
 
     def _start_next_scheduled_bout(self):
-        """Call the next valid scheduled bout when the arena becomes free."""
+        """Call the front bout, then begin it once both fighters report."""
         while self.bout_queue:
             scheduled = self.bout_queue[0]
             if not scheduled.first.conscious_alive or not scheduled.second.conscious_alive:
@@ -1098,28 +1297,35 @@ class GameState:
             return
 
         scheduled = self.bout_queue[0]
-        if scheduled.player_bout:
-            opponent = (
-                scheduled.second if scheduled.first is self.player
-                else scheduled.first
+        if not scheduled.called:
+            scheduled.call(self._world_turn_number(), REPORTING_GRACE_TURNS)
+            self._emit_activity(
+                ActivityType.BOUT_CALLED,
+                scheduled.first,
+                origin=self.rooms["arena_gate"],
+                target=scheduled.second,
+                detail=self.calendar_label(scheduled.report_deadline),
+                amount=int(scheduled.organizer_bout)
             )
-            if self.locations.location_of(opponent) is not self.rooms["arena_gate"]:
-                return
-            if not scheduled.called:
-                scheduled.called = True
-                self._emit_activity(
-                    ActivityType.BOUT_CALLED,
-                    opponent,
-                    origin=self.locations.location_of(self.player),
-                    target=self.player
-                )
-            return
+            app_logger().info(
+                "Bout called first=%s second=%s authority=%s called_at=%s deadline=%s",
+                scheduled.first.name,
+                scheduled.second.name,
+                "arena_master" if scheduled.organizer_bout else "exhibition",
+                scheduled.called_at,
+                scheduled.report_deadline
+            )
 
         gate = self.rooms["arena_gate"]
         if (
             self.locations.location_of(scheduled.first) is not gate
             or self.locations.location_of(scheduled.second) is not gate
         ):
+            return
+
+        if scheduled.player_bout:
+            # The player must still choose to cross the threshold before the
+            # reporting deadline; NPC bouts begin as soon as both arrive.
             return
         self.bout_queue.pop(0)
         self._emit_activity(
@@ -1131,10 +1337,85 @@ class GameState:
         )
         self.start_npc_bout(scheduled.first, scheduled.second)
 
+    def _expire_overdue_bout(self) -> bool:
+        """Resolve a called bout whose two-turn reporting window has closed."""
+        if not self.bout_queue:
+            return False
+        scheduled = self.bout_queue[0]
+        if (
+            not scheduled.called
+            or scheduled.report_deadline is None
+            or self._world_turn_number() <= scheduled.report_deadline
+        ):
+            return False
+
+        gate = self.rooms["arena_gate"]
+        present = [
+            fighter for fighter in (scheduled.first, scheduled.second)
+            if self.locations.location_of(fighter) is gate
+        ]
+        if len(present) == 2 and scheduled.player_bout:
+            # Both reported, but the player spent another world turn instead
+            # of answering the gate official's final call.
+            no_shows = [self.player]
+            winner = scheduled.second if scheduled.first is self.player else scheduled.first
+        elif len(present) == 1:
+            winner = present[0]
+            no_shows = [
+                fighter for fighter in (scheduled.first, scheduled.second)
+                if fighter is not winner
+            ]
+        else:
+            winner = None
+            no_shows = [scheduled.first, scheduled.second]
+
+        self.bout_queue.pop(0)
+        if winner is not None:
+            winner.wins += 1
+            self._credit_completed_fight(winner)
+        for fighter in no_shows:
+            fighter.losses += 1
+            fighter.win_streak = 0
+            fighter.streak_purse = 0
+            if fighter.id in self.carried_annual_commitments:
+                # The previous year accepted this called bout provisionally.
+                # A no-show means it never became a qualifying fight.
+                fighter.archive_eligible = False
+                self.carried_annual_commitments.discard(fighter.id)
+
+        if winner is None:
+            message = (
+                f"{scheduled.first.name} and {scheduled.second.name} both forfeited "
+                "by failing to report to the Arena Gate."
+            )
+        else:
+            message = (
+                f"{winner.name} received a forfeit victory when "
+                f"{no_shows[0].name} failed to report to the Arena Gate."
+            )
+        self._record("forfeit", message, scheduled.first, scheduled.second)
+        self._emit_activity(
+            ActivityType.BOUT_FORFEIT,
+            no_shows[0],
+            origin=gate,
+            target=winner if winner is not None else no_shows[-1],
+            detail="double" if winner is None else "single",
+            amount=int(scheduled.organizer_bout)
+        )
+        app_logger().info(
+            "Bout forfeited first=%s second=%s winner=%s deadline=%s no_shows=%s",
+            scheduled.first.name,
+            scheduled.second.name,
+            winner.name if winner is not None else "none",
+            scheduled.report_deadline,
+            ",".join(fighter.name for fighter in no_shows)
+        )
+        return True
+
     def _run_npc_routines(self, acted: set):
         """Move free NPCs through recovery, training, commerce, and leisure."""
         reporting_to_gate = set()
-        if self.bout_queue:
+        if self.bout_queue and self.bout_queue[0].called:
             reporting_to_gate.update(
                 fighter for fighter in (
                     self.bout_queue[0].first,
@@ -1150,6 +1431,13 @@ class GameState:
 
             location = self.locations.location_of(fighter)
             if location is None:
+                continue
+
+            # A called fighter has exactly two turns to reach the gate. That
+            # obligation outranks recovery and ordinary autonomous decisions.
+            if fighter in reporting_to_gate:
+                if location is not self.rooms["arena_gate"]:
+                    self._move_npc_toward(fighter, self.rooms["arena_gate"])
                 continue
 
             health = fighter.current_health / fighter.max_health
@@ -1192,14 +1480,6 @@ class GameState:
                         else self.rooms["stable"]
                     )
                     self._move_npc_toward(fighter, destination)
-                continue
-
-            # A schedule creates a destination, never a teleport. Only the next pair
-            # reports to the gate; later scheduled fighters continue ordinary lives.
-            # Recovery takes priority so a wounded fighter cannot become trapped there.
-            if fighter in reporting_to_gate:
-                if location is not self.rooms["arena_gate"]:
-                    self._move_npc_toward(fighter, self.rooms["arena_gate"])
                 continue
 
             training_drive = {
@@ -1432,7 +1712,7 @@ class GameState:
             else floor(level_difference * TRAINING_LEVEL_ADJUSTMENT)
         )
         return max(
-            2,
+            1,
             TRAINING_BASE_EXPERIENCE + adjustment
         )
 
@@ -1474,7 +1754,14 @@ class GameState:
         amount: int = 0
     ):
         player_location = self.locations.location_of(self.player)
-        if (
+        if activity_type in (
+            ActivityType.ARENA_CARD,
+            ActivityType.BOUT_CALLED,
+            ActivityType.BOUT_POSTPONED,
+            ActivityType.BOUT_FORFEIT
+        ) and self.player in (actor, target):
+            observation = Observation.NOTIFIED
+        elif (
             activity_type == ActivityType.WAGER_RESULT
             and actor is self.player
             and player_location is not origin
@@ -1530,8 +1817,8 @@ class GameState:
         loser.win_streak = 0
         loser.streak_purse = 0
         result.streak_purse_award = claimed_streak_purse
-        winner.annual_fights += 1
-        loser.annual_fights += 1
+        self._credit_completed_fight(winner)
+        self._credit_completed_fight(loser)
 
         winner_reward = 35 + claimed_streak_purse
         loser_reward = 10 if result.reason != "yield" else 5
@@ -1591,17 +1878,42 @@ class GameState:
     def _check_annual_quotas(self):
         for fighter in self.active_gladiators:
             required = self.annual_fight_requirement(fighter)
-            if fighter.annual_fights < required:
+            commitment = self.annual_commitment_credit(fighter)
+            if fighter.annual_fights + commitment < required:
                 fighter.archive_eligible = False
+            elif fighter.annual_fights < required and commitment:
+                # The bout must later be completed. It cannot also count as a
+                # second fight in the new calendar year.
+                self.carried_annual_commitments.add(fighter.id)
             fighter.annual_fights = 0
             fighter.entry_season = 0
         self.challenge_refusals_this_year.clear()
 
+    def _credit_completed_fight(self, fighter: Human) -> None:
+        """Credit a bout once, satisfying a prior-year commitment first."""
+        if fighter.id in self.carried_annual_commitments:
+            self.carried_annual_commitments.discard(fighter.id)
+            return
+        fighter.annual_fights += 1
+
     def annual_fight_requirement(self, fighter: Human) -> int:
         """Return the current calendar year's prorated archive quota."""
-        requirement = {0: 10, 1: 8, 2: 6, 3: 5}.get(fighter.entry_season, 10)
+        requirement = ANNUAL_FIGHT_REQUIREMENTS.get(fighter.entry_season, 3)
         requirement -= self.annual_refusal_count(fighter)
         return max(1, requirement)
+
+    def annual_fight_progress(self, fighter: Human) -> int:
+        """Count completed fights plus one bout delayed by the finite arena."""
+        return fighter.annual_fights + self.annual_commitment_credit(fighter)
+
+    def annual_commitment_credit(self, fighter: Human) -> int:
+        """Keep an accepted or active bout from expiring at the year boundary."""
+        if fighter.id in self.carried_annual_commitments:
+            return 0
+        if any(fighter in (bout.first, bout.second) for bout in self.bout_queue):
+            return 1
+        bout = self.live_bout
+        return int(bout is not None and fighter in (bout.first, bout.second))
 
     def annual_refusal_count(self, fighter: Human) -> int:
         """Count unique gladiators who refused this fighter in the current year."""
