@@ -58,16 +58,31 @@ class SaveLibrary:
         return summaries
 
     def import_legacy(self, path: str | Path = "savegame.json") -> Path | None:
-        """Copy the old terminal save into the library once, leaving its source intact."""
+        """Copy an old terminal save once without resurrecting a later deletion."""
         source = Path(path)
         if not source.is_file():
             return None
         destination = self.directory / source.name
+        marker = self._legacy_import_marker(source)
+        if marker.exists():
+            return destination.resolve() if destination.exists() else None
         if destination.exists():
+            self._mark_legacy_import(source, marker)
             return destination.resolve()
         shutil.copy2(source, destination)
+        self._mark_legacy_import(source, marker)
         app_logger().info("Imported legacy save %s to %s", source, destination)
         return destination.resolve()
+
+    def _legacy_import_marker(self, source: Path) -> Path:
+        """Return the private receipt which distinguishes migration from restoration."""
+        stem = SAFE_NAME.sub("", source.stem).strip().replace(" ", "_") or "save"
+        return self.directory / f".{stem}.legacy-imported"
+
+    @staticmethod
+    def _mark_legacy_import(source: Path, marker: Path) -> None:
+        """Record that the source was considered even if its managed copy is later removed."""
+        marker.write_text(str(source.resolve()), encoding="utf-8")
 
     def read_summary(self, path: str | Path) -> SaveSummary:
         save_path = self._contained(path)

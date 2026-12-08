@@ -1,5 +1,6 @@
 """Verify graphical-interface support without requiring a display."""
 
+import shutil
 import unittest
 from pathlib import Path
 
@@ -25,6 +26,8 @@ class SaveLibraryTests(unittest.TestCase):
     def tearDown(self):
         for path in TEST_DATA.glob("interface_*.json"):
             path.unlink(missing_ok=True)
+        for path in TEST_DATA.glob("interface_*_saves"):
+            shutil.rmtree(path, ignore_errors=True)
 
     def test_save_summary_exposes_menu_metadata(self):
         game = GameState.new("Menu Champion")
@@ -74,6 +77,32 @@ class SaveLibraryTests(unittest.TestCase):
         self.assertTrue(duplicate.exists())
         library.delete(duplicate)
         self.assertFalse(duplicate.exists())
+
+    def test_deleted_legacy_import_is_not_recreated_on_the_next_startup(self):
+        source = TEST_DATA / "interface_legacy_source.json"
+        save_game(GameState.new("Legacy Champion"), source)
+        library = SaveLibrary(TEST_DATA / "interface_legacy_saves")
+
+        imported = library.import_legacy(source)
+        self.assertIsNotNone(imported)
+        library.delete(imported)
+
+        imported_again = library.import_legacy(source)
+
+        self.assertIsNone(imported_again)
+        self.assertFalse((library.directory / source.name).exists())
+
+    def test_existing_legacy_copy_gets_a_migration_receipt(self):
+        source = TEST_DATA / "interface_existing_source.json"
+        save_game(GameState.new("Existing Champion"), source)
+        library = SaveLibrary(TEST_DATA / "interface_existing_saves")
+        destination = library.directory / source.name
+        shutil.copy2(source, destination)
+
+        self.assertEqual(library.import_legacy(source), destination.resolve())
+        library.delete(destination)
+
+        self.assertIsNone(library.import_legacy(source))
 
 
 class NewGamePlusTests(unittest.TestCase):

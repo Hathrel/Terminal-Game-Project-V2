@@ -17,7 +17,7 @@ The package entry point is equivalent:
 python -m game
 ```
 
-The graphical client is mouse-first. Its main menu provides New Game, Load Game, New Game+, save-file management, settings, and access to the current career. Save cards show the gladiator's name, record, age, level, and career status. Saves live in `saves/`; an existing `savegame.json` is copied into that library automatically and left untouched.
+The graphical client is mouse-first. Its main menu provides New Game, Load Game, New Game+, save-file management, settings, and access to the current career. Save cards show the gladiator's name, record, age, level, and career status. Saves live in `saves/`; an existing `savegame.json` is migrated into that library once and left untouched. Removing the managed copy does not import it again on a later startup.
 
 Run the preserved terminal client with:
 
