@@ -20,6 +20,9 @@ class ActivityType(Enum):
     LEAVE_SANDS = "leave_sands"
     BOUT_RESULT = "bout_result"
     BOUT_ROUND = "bout_round"
+    SPECTATE = "spectate"
+    WAGER = "wager"
+    WAGER_RESULT = "wager_result"
 
 
 class Observation(Enum):
@@ -29,6 +32,7 @@ class Observation(Enum):
     DEPARTURE = "departure"
     DISTANT = "distant"
     OVERHEARD = "overheard"
+    NOTIFIED = "notified"
 
 
 @dataclass(frozen=True)

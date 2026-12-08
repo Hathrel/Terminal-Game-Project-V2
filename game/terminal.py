@@ -11,12 +11,13 @@ from dialogue import ArmorContext, WeaponContext
 from entities import Armor, Shield, Weapon
 from equipment.armor import Chest, Feet, Hands, Helmet, Legs, ShieldArm, Shoulders
 from equipment.weapons import Fists
-from utils import Armor_Slot, Stat_Enum, WeaponSlot
+from utils import Armor_Slot, Name_Generator, Stat_Enum, WeaponSlot
 from world import TimeKeeping
 from world.scenes import Direction, MissingExitException
 from .game_state import GameState
 from .narration import WorldNarrator
 from .persistence import load_game, save_game
+from .player_challenges import issue_player_challenge
 
 InputFunction = Callable[[str], str]
 OutputFunction = Callable[[str], None]
@@ -104,7 +105,8 @@ class TerminalGame:
                 self._returning_to_game = True
                 return load_game(self.save_path)
 
-        name = self.input("Gladiator name: ").strip() or "Marcus Varro"
+        suggested_name = Name_Generator.suggest_name()
+        name = self.input(f"Gladiator name [{suggested_name}]: ").strip() or suggested_name
         return GameState.new(name)
 
     def _handle_command(self, command_string: str) -> bool:
@@ -153,9 +155,13 @@ class TerminalGame:
                 self._begin_called_bout()
             elif command == "watch":
                 self._watch()
+            elif command == "wager":
+                self._wager(arguments)
             elif command == "train":
-                levels = self.game.train()
-                self.output(WorldNarrator.player_training(self.game.player, levels))
+                result = self.game.train()
+                self.output(WorldNarrator.player_training(
+                    self.game.player, result.levels, result.experience
+                ))
             elif command == "rest":
                 resting_place = self.game.locations.location_of(self.game.player)
                 recovered = self.game.rest()
@@ -211,7 +217,7 @@ class TerminalGame:
             "  roster, inventory, equipment\n"
             "  challenge <fighter> - propose and schedule a bout\n"
             "  accept [fighter], decline [fighter] - answer an offered challenge\n"
-            "  schedule, watch, fight - follow the arena queue and enter when called\n"
+            "  schedule, watch, wager <fighter> <coins>, fight\n"
             "  train, rest, market, buy <number>, sell <number>\n"
             "  equip <number> [main|off], unequip <slot>, spend <stat>\n"
             "  log [matches|deaths], history <name>, talk <number>\n"
@@ -235,7 +241,11 @@ class TerminalGame:
             f"AGI {fighter.stats.agility}  FOR {fighter.stats.fortitude}  LUCK {fighter.stats.luck}\n"
             f"Record {fighter.wins}-{fighter.losses}, Kills {fighter.kills} | "
             f"Streak {fighter.win_streak}, Purse {fighter.streak_purse} coins | "
-            f"Unspent points {fighter.progression.bonus_points}"
+            f"Unspent points {fighter.progression.bonus_points}\n"
+            f"Annual fights {fighter.annual_fights}/"
+            f"{self.game.annual_fight_requirement(fighter)} | "
+            f"Historical eligibility: {'intact' if fighter.archive_eligible else 'forfeited'} | "
+            f"Unique refusals this year: {self.game.annual_refusal_count(fighter)}"
         )
 
     def _inspect(self, arguments: list[str]):
@@ -249,6 +259,7 @@ class TerminalGame:
 
     def _roster(self):
         assert self.game is not None
+        self.output(f"Active stable average: level {self.game.average_stable_level:.1f}.")
         for index, fighter in enumerate(self.game.opponents, 1):
             location = self.game.locations.location_of(fighter)
             scheduled = self.game.scheduled_position(fighter)
@@ -299,27 +310,13 @@ class TerminalGame:
 
     def _challenge(self, arguments: list[str]):
         assert self.game is not None
-        origin = self.game.locations.location_of(self.game.player)
-        if origin not in (self.game.rooms["stable"], self.game.rooms["arena_gate"]):
-            raise RuntimeError("Issue a challenge face-to-face in the Stable or through the Arena Gate clerk.")
         if not arguments:
             self._roster()
             arguments = self._prompt_for_fighter("Challenge whom? ")
         opponent = self._roster_fighter(arguments)
-        if origin is self.game.rooms["stable"] and self.game.locations.location_of(opponent) is not origin:
-            raise RuntimeError(
-                f"{opponent.name} is not in the Stable. Find them, or register the challenge at the Arena Gate."
-            )
-        if self.game.scheduled_position(self.game.player) is not None:
-            raise RuntimeError("You already have a bout on the arena schedule.")
-        if self.game.scheduled_position(opponent) is not None:
-            raise RuntimeError(f"{opponent.name} is already committed to another bout.")
-        decision = self.game.consider_challenge(self.game.player, opponent)
-        self.output("\n" + WorldNarrator.challenge(self.game, opponent, decision, origin))
-        if not decision.accepted:
-            return
-        position = self.game.schedule_bout(self.game.player, opponent)
-        self.output(WorldNarrator.challenge_scheduled(opponent, position))
+        outcome = issue_player_challenge(self.game, opponent)
+        for index, paragraph in enumerate(WorldNarrator.player_challenge(self.game, outcome)):
+            self.output(("\n" if index == 0 else "") + paragraph)
 
     def _answer_challenge(self, accepted: bool, arguments: list[str]):
         assert self.game is not None
@@ -390,6 +387,40 @@ class TerminalGame:
             raise RuntimeError("The sacred sands are empty. There is no bout to watch.")
         self.output(WorldNarrator.watch_bout(self.game.player, bout))
         self.game.watch_bout()
+
+    def _wager(self, arguments: list[str]):
+        assert self.game is not None
+        bout = self.game.active_bout_status()
+        if bout is None:
+            raise RuntimeError("The sacred sands are empty. There is nothing to wager on.")
+        fighters = [bout.first, bout.second]
+        existing = bout.wagers.get(self.game.player.id)
+        if not arguments:
+            self.output(
+                f"1. {bout.first.name}\n2. {bout.second.name}\n"
+                f"Coins available: {self.game.player.inventory.money}"
+            )
+            if existing is not None:
+                backed = next(fighter for fighter in fighters if fighter.id == existing.fighter_id)
+                self.output(f"Your current wager is {existing.amount} coins on {backed.name}.")
+            self.output("Use 'wager <fighter> <coins>' to place or increase a wager.")
+            return
+        if len(arguments) < 2:
+            raise ValueError("Name a fighter and the number of coins to wager.")
+        try:
+            amount = int(arguments[-1])
+        except ValueError as error:
+            raise ValueError("The wager must end with a number of coins.") from error
+        reference = arguments[:-1]
+        try:
+            index = int(" ".join(reference)) - 1
+        except ValueError:
+            fighter = self._named_fighter(reference, fighters)
+        else:
+            if not 0 <= index < len(fighters):
+                raise ValueError("Choose fighter 1 or 2 from the live bout.")
+            fighter = fighters[index]
+        self.game.place_wager(self.game.player, fighter, amount)
 
     def _choose_combat_action(self, fighter, opponent) -> CombatChoice:
         self._combat_round += 1
@@ -463,6 +494,13 @@ class TerminalGame:
         if self.game.locations.location_of(self.game.player) is not self.game.rooms["market"]:
             raise RuntimeError("Visit the Equipment Market to browse its stock.")
         self.output(WorldNarrator.market_browse(self.game.player))
+        self.output(
+            f"The merchant changes the racks in {self.game.market_turns_until_refresh()} "
+            "world turn(s)."
+        )
+        if not self.game.catalog:
+            self.output("The racks have been picked clean until then.")
+            return
         for index, item in enumerate(self.game.catalog, 1):
             self.output(f"{index}. {item.name} - {item.value} coins")
 

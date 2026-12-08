@@ -6,10 +6,11 @@ if TYPE_CHECKING:
     from .aging import AgingEntity
 
 class TimeKeeping:
+    SEASON_LENGTH: int = 20
     _year: int = 83
     _season: int = 0
     __turn: int = 1
-    __season_change: int = 10
+    __season_change: int = SEASON_LENGTH
     __aging_entities: dict[AgingEntity, int] = {}
 
     SEASON_MAP: dict[int, str] = {

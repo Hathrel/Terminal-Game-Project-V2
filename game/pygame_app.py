@@ -16,7 +16,7 @@ except ImportError:  # The terminal adapter remains usable without the optional 
 from combat import CombatAction, CombatChoice, DefenseReaction
 from entities import Armor, Human, Shield, Weapon
 from equipment.weapons import Fists
-from utils import Armor_Slot, Stat_Enum, WeaponSlot
+from utils import Armor_Slot, Name_Generator, Stat_Enum, WeaponSlot
 from world import TimeKeeping
 from world.scenes import Direction
 
@@ -26,6 +26,7 @@ from .narration import WorldNarrator
 from .persistence import load_game, save_game
 from .player_actions import equip_item, unequip_armor, unequip_weapon
 from .player_bout import PlayerBoutSession
+from .player_challenges import issue_player_challenge
 from .save_library import SaveLibrary, SaveSummary
 from .settings import GameSettings
 
@@ -45,6 +46,7 @@ GRAPHICAL_COMMAND_GROUPS = (
     (("schedule",), "Arena Schedule screen"),
     (("fight", "enter"), "Enter Called Bout button"),
     (("watch",), "Watch Bout button"),
+    (("wager",), "Spectator Gallery wager screen"),
     (("train",), "Training Yard action"),
     (("rest",), "Stable and Infirmary action"),
     (("market", "buy"), "Equipment Market"),
@@ -133,6 +135,7 @@ class PygameGame:
         self.story_scroll = 0
         self.story_started = 0
         self.story_reveal_from = 0
+        self.challenge_response: list[str] = []
         self.notice = ""
         self.notice_until = 0
         self.session: PlayerBoutSession | None = None
@@ -342,7 +345,10 @@ class PygameGame:
         self.list_offset = 0
         self.confirm_delete = None
         self.input_active = page == "new"
-        self.input_value = "" if page == "new" else self.input_value
+        self.input_value = (
+            Name_Generator.suggest_name()
+            if page == "new" else self.input_value
+        )
 
     def _draw_new_game(self) -> None:
         width = self.screen.get_width()
@@ -354,15 +360,15 @@ class PygameGame:
         input_rect = pygame.Rect(panel.x + 55, panel.y + 110, panel.w - 110, 58)
         pygame.draw.rect(self.screen, (250, 237, 204), input_rect, border_radius=4)
         pygame.draw.rect(self.screen, self.RED if self.input_active else self.MUTED_INK, input_rect, 2, border_radius=4)
-        value = self.input_value or "Marcus Varro"
-        color = self.INK if self.input_value else (135, 112, 87)
+        value = self.input_value
+        color = self.INK
         rendered = self.font_subheading.render(value, True, color)
         self.screen.blit(rendered, (input_rect.x + 16, input_rect.centery - rendered.get_height() // 2))
         self._button(pygame.Rect(panel.x + 55, panel.y + 220, 250, 50), "ENTER THE STABLE", self._start_new_game)
         self._button(pygame.Rect(panel.right - 255, panel.y + 220, 200, 50), "BACK", lambda: self._open_page("menu"))
 
     def _start_new_game(self) -> None:
-        name = self.input_value.strip() or "Marcus Varro"
+        name = self.input_value.strip() or Name_Generator.suggest_name()
         self.game = GameState.new(name)
         self.current_save = None
         self.page = "game"
@@ -732,6 +738,8 @@ class PygameGame:
             actions.append(("MARKET", lambda: self._open_view("market"), True))
         if location in (game.rooms["arena_gate"], game.rooms["gallery"]):
             actions.append(("WATCH BOUT", self._watch, game.active_bout is not None))
+        if location is game.rooms["gallery"]:
+            actions.append(("PLACE / RAISE WAGER", lambda: self._open_view("wager"), game.active_bout is not None))
         if location is game.rooms["arena_gate"]:
             called = bool(game.bout_queue and game.bout_queue[0].called and game.player in (
                 game.bout_queue[0].first, game.bout_queue[0].second
@@ -765,6 +773,7 @@ class PygameGame:
             "stats": self._draw_stats,
             "market": self._draw_market,
             "schedule": self._draw_schedule,
+            "wager": self._draw_wager,
             "challenges": self._draw_challenges,
             "log": self._draw_world_log,
             "career": self._draw_career,
@@ -773,7 +782,8 @@ class PygameGame:
             "equipment": self._draw_equipment,
             "archive": self._draw_archive,
             "fighter_stats": self._draw_fighter_stats,
-            "history": self._draw_history
+            "history": self._draw_history,
+            "challenge_response": self._draw_challenge_response
         }
         handlers.get(self.view, self._draw_roster)(box)
         self._button(pygame.Rect(box.right - 140, box.y + 20, 105, 38), "CLOSE", lambda: self._open_view("room"))
@@ -859,6 +869,34 @@ class PygameGame:
         self.view = "room"
         self.context_anchor = None
         action()
+
+    def _draw_challenge_response(self, box) -> None:
+        """Keep the challenged gladiator's complete answer in the player's focus."""
+        fighter = self.selected_fighter
+        name = fighter.name if fighter is not None else "The gladiator"
+        y = self._overlay_title(
+            box,
+            "CHALLENGE ANSWER",
+            f"{name} gives you their answer directly."
+        )
+        text = "\n\n".join(self.challenge_response)
+        lines = self._wrap_lines(text, self.font_body, box.w - 100)
+        line_height = self.font_body.get_linesize()
+        capacity = max(1, (box.bottom - y - 110) // line_height)
+        self.list_offset = min(self.list_offset, max(0, len(lines) - capacity))
+        line_y = y
+        for line in lines[self.list_offset:self.list_offset + capacity]:
+            rendered = self.font_body.render(line, True, self.INK)
+            self.screen.blit(rendered, (box.x + 50, line_y))
+            line_y += line_height
+        if len(lines) > capacity:
+            hint = self.font_small.render("Mouse wheel to read the full exchange", True, self.MUTED_INK)
+            self.screen.blit(hint, (box.x + 50, box.bottom - 95))
+        self._button(
+            pygame.Rect(box.centerx - 125, box.bottom - 60, 250, 38),
+            "RETURN TO ROOM",
+            lambda: self._open_view("room")
+        )
 
     def _overlay_title(self, box, title: str, subtitle: str = "") -> int:
         rendered = self.font_heading.render(title, True, self.INK)
@@ -946,7 +984,12 @@ class PygameGame:
 
     def _draw_roster(self, box) -> None:
         assert self.game is not None
-        y = self._overlay_title(box, "ACTIVE ROSTER", "Temperament is read in conduct, never printed in a ledger.")
+        y = self._overlay_title(
+            box,
+            "ACTIVE ROSTER",
+            f"Stable average level {self.game.average_stable_level:.1f} · "
+            "Temperament is read in conduct, never printed in a ledger."
+        )
         fighters = self.game.opponents
         visible_count = max(1, min(8, (box.h - 190) // 46))
         self.list_offset = min(self.list_offset, max(0, len(fighters) - visible_count))
@@ -1022,23 +1065,12 @@ class PygameGame:
 
     def _challenge_selected(self) -> None:
         assert self.game is not None and self.selected_fighter is not None
-        game = self.game
-        opponent = self.selected_fighter
-        origin = game.locations.location_of(game.player)
-        if origin not in (game.rooms["stable"], game.rooms["arena_gate"]):
-            raise RuntimeError("Challenges are issued in the Stable or through the Arena Gate clerk.")
-        if origin is game.rooms["stable"] and game.locations.location_of(opponent) is not origin:
-            raise RuntimeError(f"{opponent.name} is not in the Stable.")
-        if game.scheduled_position(game.player) is not None:
-            raise RuntimeError("You already have a bout on the schedule.")
-        if game.scheduled_position(opponent) is not None:
-            raise RuntimeError(f"{opponent.name} is already committed to another bout.")
-        decision = game.consider_challenge(game.player, opponent)
-        self._append_story(WorldNarrator.challenge(game, opponent, decision, origin))
-        if decision.accepted:
-            position = game.schedule_bout(game.player, opponent)
-            self._append_story(WorldNarrator.challenge_scheduled(opponent, position))
-        self.view = "room"
+        outcome = issue_player_challenge(self.game, self.selected_fighter)
+        self.challenge_response = WorldNarrator.player_challenge(self.game, outcome)
+        self._append_story(*self.challenge_response)
+        self.list_offset = 0
+        self.context_anchor = None
+        self.view = "challenge_response"
 
     def _draw_archive(self, box) -> None:
         assert self.game is not None
@@ -1090,6 +1122,7 @@ class PygameGame:
         armor = [item.name for item in fighter.inventory.armor.equipped]
         return [
             f"Status: {status}; archive eligible: {'yes' if fighter.archive_eligible else 'no'}",
+            f"Annual fights {fighter.annual_fights}/{self.game.annual_fight_requirement(fighter)}; unique refusals {self.game.annual_refusal_count(fighter)}",
             f"Age {fighter.age}; {fighter.age_condition}; physical modifier {fighter.physical_age_modifier:+d}",
             f"Level {fighter.progression.level}; experience {fighter.progression.current_experience}/{fighter.progression.next_level_requirement}",
             f"Health {fighter.current_health}/{fighter.max_health}; location: {location.name if location else 'none'}",
@@ -1247,8 +1280,26 @@ class PygameGame:
 
     def _draw_market(self, box) -> None:
         assert self.game is not None
-        y = self._overlay_title(box, "EQUIPMENT MARKET", f"Your purse: {self.game.player.inventory.money} coins")
+        y = self._overlay_title(
+            box,
+            "EQUIPMENT MARKET",
+            f"Your purse: {self.game.player.inventory.money} coins · "
+            f"New stock in {self.game.market_turns_until_refresh()} world turn(s)"
+        )
         catalog = self.game.catalog
+        if not catalog:
+            message = self.font_body.render(
+                "The racks have been picked clean until the next delivery.",
+                True,
+                self.MUTED_INK
+            )
+            self.screen.blit(message, (box.x + 45, y + 20))
+            self._button(
+                pygame.Rect(box.right - 190, box.bottom - 80, 150, 42),
+                "FOOTCHEST",
+                lambda: self._open_view("inventory")
+            )
+            return
         visible_count = max(1, min(8, (box.h - 190) // 46))
         self.list_offset = min(self.list_offset, max(0, len(catalog) - visible_count))
         for index in range(self.list_offset, min(len(catalog), self.list_offset + visible_count)):
@@ -1273,6 +1324,8 @@ class PygameGame:
 
     def _buy_selected(self) -> None:
         assert self.game is not None
+        if not self.game.catalog:
+            return
         item = self.game.catalog[self.selected_index]
         if self.game.buy(self.selected_index):
             purchased = next(
@@ -1305,6 +1358,69 @@ class PygameGame:
         if len(self.game.bout_queue) > visible_count:
             hint = self.font_small.render("Mouse wheel for later bouts", True, self.MUTED_INK)
             self.screen.blit(hint, (box.right - hint.get_width() - 45, box.bottom - 25))
+
+    def _draw_wager(self, box) -> None:
+        assert self.game is not None
+        bout = self.game.active_bout
+        y = self._overlay_title(
+            box,
+            "GALLERY WAGER",
+            f"Your purse holds {self.game.player.inventory.money} coins. Wagers pay even money."
+        )
+        if bout is None:
+            self.screen.blit(
+                self.font_body.render("The sands are empty; the bookmaker has closed the slate.", True, self.MUTED_INK),
+                (box.x + 55, y)
+            )
+            return
+
+        fighters = (bout.first, bout.second)
+        existing = bout.wagers.get(self.game.player.id)
+        if existing is not None:
+            self.selected_fighter = next(
+                fighter for fighter in fighters if fighter.id == existing.fighter_id
+            )
+        self.screen.blit(
+            self.font_body.render("Back the fighter you expect to win:", True, self.INK),
+            (box.x + 55, y)
+        )
+        y += 50
+        for index, fighter in enumerate(fighters):
+            enabled = existing is None or existing.fighter_id == fighter.id
+            self._button(
+                pygame.Rect(box.x + 55 + index * 370, y, 345, 48),
+                fighter.name.upper(),
+                lambda value=fighter: setattr(self, "selected_fighter", value),
+                enabled,
+                selected=self.selected_fighter is fighter
+            )
+        y += 80
+        if existing is not None:
+            backed = self.selected_fighter.name if self.selected_fighter is not None else "the selected fighter"
+            line = f"Current wager: {existing.amount} coins on {backed}. You may add to it, but not switch sides."
+            self._draw_wrapped(line, pygame.Rect(box.x + 55, y, box.w - 110, 55), self.font_body, self.MUTED_INK)
+            y += 65
+        else:
+            self.screen.blit(
+                self.font_body.render("Select a fighter, then choose how many coins to stake.", True, self.MUTED_INK),
+                (box.x + 55, y)
+            )
+            y += 55
+
+        for index, amount in enumerate((1, 5, 10, 25)):
+            self._button(
+                pygame.Rect(box.x + 55 + index * 170, y, 150, 44),
+                f"WAGER {amount}",
+                lambda value=amount: self._place_wager(value),
+                self.selected_fighter is not None and self.game.player.inventory.money >= amount
+            )
+
+    def _place_wager(self, amount: int) -> None:
+        assert self.game is not None
+        if self.selected_fighter is None:
+            raise RuntimeError("Choose a fighter before placing the wager.")
+        self.game.place_wager(self.game.player, self.selected_fighter, amount)
+        self._flush_activities()
 
     def _draw_challenges(self, box) -> None:
         assert self.game is not None
@@ -1381,6 +1497,8 @@ class PygameGame:
             f"Level: {player.progression.level}",
             f"Career earnings: {player.career_earnings} coins",
             f"Current purse: {player.inventory.money} coins",
+            f"Annual fights: {player.annual_fights}/{self.game.annual_fight_requirement(player)} required",
+            f"Unique challenge refusals this year: {self.game.annual_refusal_count(player)}",
             f"Historical eligibility: {'intact' if player.archive_eligible else 'forfeited'}"
         )
         for fact in facts:
@@ -1425,8 +1543,10 @@ class PygameGame:
 
     def _train(self) -> None:
         assert self.game is not None
-        levels = self.game.train()
-        self._append_story(WorldNarrator.player_training(self.game.player, levels))
+        result = self.game.train()
+        self._append_story(WorldNarrator.player_training(
+            self.game.player, result.levels, result.experience
+        ))
         self._flush_activities()
 
     def _rest(self) -> None:

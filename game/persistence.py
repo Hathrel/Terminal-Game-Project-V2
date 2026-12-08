@@ -14,7 +14,7 @@ from equipment.materials import Bronze, Iron, Leather, Steel, Wood
 from equipment.weapons import Dagger, Fists, Knife, OneHandedMace, OneHandedSword, Spear, TwoHandedMace, TwoHandedSword
 from utils import Armor_Slot, Controller_Type, Name_Generator, WeaponSlot
 from world import TimeKeeping
-from .bouts import ActiveBout, ScheduledBout
+from .bouts import ActiveBout, BoutWager, ScheduledBout
 from .events import EventLog, WorldEvent
 from .game_state import ArenaSands, GameState, PERSONALITY_MAP, STREAK_PURSE_PER_WIN
 from .logging_config import app_logger
@@ -57,7 +57,7 @@ def save_game(game: GameState, path: str | Path):
     save_path = Path(path)
     save_path.parent.mkdir(parents=True, exist_ok=True)
     data = {
-        "version": 1,
+        "version": 2,
         "calendar": TimeKeeping.snapshot(),
         "player_id": str(game.player.id),
         "gladiators": [_serialize_human(fighter, game) for fighter in game.gladiators],
@@ -74,6 +74,18 @@ def save_game(game: GameState, path: str | Path):
         "pending_player_challenges": [
             str(fighter.id) for fighter in game.pending_player_challenges
         ],
+        "challenge_refusals_this_year": [
+            {
+                "challenger_id": str(challenger_id),
+                "refuser_ids": [str(fighter_id) for fighter_id in refuser_ids]
+            }
+            for challenger_id, refuser_ids
+            in game.challenge_refusals_this_year.items()
+        ],
+        "market": {
+            "stock": [_serialize_item(item) for item in game.catalog],
+            "refresh_turn": game.market_refresh_turn
+        },
         "bout_queue": [
             {
                 "first_id": str(bout.first.id),
@@ -95,7 +107,8 @@ def load_game(path: str | Path) -> GameState:
     """Restore a world previously written by save_game."""
     save_path = Path(path)
     data = json.loads(save_path.read_text(encoding="utf-8"))
-    if data.get("version") != 1:
+    save_version = data.get("version", 1)
+    if save_version not in (1, 2):
         raise ValueError("Unsupported save version.")
 
     calendar = data["calendar"]
@@ -119,7 +132,22 @@ def load_game(path: str | Path) -> GameState:
     player_id = UUID(data["player_id"])
     player = next(fighter for fighter in gladiators if fighter.id == player_id)
     game = GameState(player, gladiators)
+    if save_version == 1:
+        # Version-one careers were judged against a forty-turn year. The arena's
+        # queue, travel, and recovery made ten bouts an unreasonable requirement,
+        # so living careers receive a clean ledger under the longer calendar.
+        for fighter in game.active_gladiators:
+            fighter.archive_eligible = True
     game.finished = data.get("finished", False)
+    market_data = data.get("market")
+    if market_data is not None:
+        game.catalog = [
+            _deserialize_item(item_data)
+            for item_data in market_data.get("stock", [])
+        ]
+        game.market_refresh_turn = market_data.get(
+            "refresh_turn", game.market_refresh_turn
+        )
 
     for fighter, fighter_data in zip(gladiators, data["gladiators"]):
         room_name = fighter_data.get("location")
@@ -144,6 +172,12 @@ def load_game(path: str | Path) -> GameState:
         for fighter_id in data.get("pending_player_challenges", [])
         if fighter_id in fighters_by_id
     ]
+    game.challenge_refusals_this_year = {
+        UUID(item["challenger_id"]): {
+            UUID(fighter_id) for fighter_id in item.get("refuser_ids", [])
+        }
+        for item in data.get("challenge_refusals_this_year", [])
+    }
     for bout_data in data.get("bout_queue", []):
         game.bout_queue.append(ScheduledBout(
             fighters_by_id[bout_data["first_id"]],
@@ -169,7 +203,23 @@ def load_game(path: str | Path) -> GameState:
         game.active_bout = ActiveBout(
             engine,
             NPCController(PERSONALITY_MAP[first.personality]),
-            NPCController(PERSONALITY_MAP[second.personality])
+            NPCController(PERSONALITY_MAP[second.personality]),
+            observed_rounds=active_data.get("observed_rounds", 0),
+            observation_interval=active_data.get("observation_interval", 0),
+            spectator_rounds={
+                UUID(fighter_id): rounds
+                for fighter_id, rounds in active_data.get("spectator_rounds", {}).items()
+            },
+            spectator_experience={
+                UUID(fighter_id): experience
+                for fighter_id, experience in active_data.get("spectator_experience", {}).items()
+            },
+            wagers={
+                UUID(wager_data["bettor_id"]): BoutWager(
+                    UUID(wager_data["fighter_id"]), wager_data["amount"]
+                )
+                for wager_data in active_data.get("wagers", [])
+            }
         )
         sands = game.rooms["sands"]
         assert isinstance(sands, ArenaSands)
@@ -192,6 +242,24 @@ def _serialize_active_bout(game: GameState) -> dict | None:
         "second_id": str(bout.second.id),
         "seed": bout.engine.seed,
         "round_number": bout.engine.round_number,
+        "observed_rounds": bout.observed_rounds,
+        "observation_interval": bout.observation_interval,
+        "spectator_rounds": {
+            str(fighter_id): rounds
+            for fighter_id, rounds in bout.spectator_rounds.items()
+        },
+        "spectator_experience": {
+            str(fighter_id): experience
+            for fighter_id, experience in bout.spectator_experience.items()
+        },
+        "wagers": [
+            {
+                "bettor_id": str(bettor_id),
+                "fighter_id": str(wager.fighter_id),
+                "amount": wager.amount
+            }
+            for bettor_id, wager in bout.wagers.items()
+        ],
         "events": [_serialize_attack(event) for event in bout.engine.events],
         "actions": [_serialize_action(event) for event in bout.engine.actions],
         "random_state": random.getstate()

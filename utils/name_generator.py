@@ -37,8 +37,8 @@ class Name_Generator:
     ]
 
     @staticmethod
-    def assign_name() -> str:
-        """Choose and record an unused name from the full combination pool."""
+    def suggest_name() -> str:
+        """Choose an unused name without reserving it for a created character."""
         used_names = set(Name_Generator.used_names)
         available_names = [
             f"{first} {last}"
@@ -48,6 +48,11 @@ class Name_Generator:
         ]
         if not available_names:
             raise RuntimeError("The gladiator name pool is exhausted.")
-        name = choice(available_names)
+        return choice(available_names)
+
+    @staticmethod
+    def assign_name() -> str:
+        """Choose and record an unused name from the full combination pool."""
+        name = Name_Generator.suggest_name()
         Name_Generator.used_names.append(name)
         return name

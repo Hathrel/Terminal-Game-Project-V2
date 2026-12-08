@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from combat import ActionEvent, AttackEvent, CombatChoice, CombatEngine, CombatResult, NPCController
 from world.scenes import Direction
 
+from .bouts import PlayerBout
 from .game_state import ArenaSands, GameState, PERSONALITY_MAP
 from .logging_config import app_logger
 
@@ -28,6 +29,8 @@ class PlayerBoutSession:
         self.player = game.player
         self.opponent = opponent
         self.engine = CombatEngine(self.player, opponent, seed)
+        self.bout = PlayerBout(self.engine)
+        self.game.player_bout = self.bout
         self.npc = NPCController(PERSONALITY_MAP[opponent.personality])
         self.world_turns = 0
         self._next_world_turn = 4
@@ -37,7 +40,7 @@ class PlayerBoutSession:
     @classmethod
     def from_called_bout(cls, game: GameState, seed: int | None = None) -> PlayerBoutSession:
         """Validate the arena queue and move its called pair onto the sands."""
-        if game.active_bout is not None:
+        if game.live_bout is not None:
             raise RuntimeError("Another bout still occupies the sacred sands.")
         if not game.bout_queue or game.player not in (
             game.bout_queue[0].first,
@@ -84,8 +87,9 @@ class PlayerBoutSession:
             self.npc.choose_turn(self.opponent, self.player)
         )
         actions = tuple(self.engine.actions[action_start:])
+        self.game._award_gallery_experience(self.bout)
 
-        if self.engine.round_number >= self._next_world_turn:
+        if not self.engine.complete and self.engine.round_number >= self._next_world_turn:
             self.game.advance_time()
             self.world_turns += 1
             self._next_world_turn += self._next_interval
@@ -102,6 +106,9 @@ class PlayerBoutSession:
         result = self.engine.result
         assert result is not None
         self.game._apply_fight_result(result)
+        self.game._award_gallery_luck_bonus(self.bout)
+        self.game._settle_wagers(self.bout, result)
+        self.game.player_bout = None
         sands = self.game.rooms["sands"]
         assert isinstance(sands, ArenaSands)
         sands.active_bout = False

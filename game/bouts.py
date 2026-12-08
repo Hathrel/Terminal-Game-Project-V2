@@ -1,6 +1,7 @@
 """Keep an autonomous arena bout alive across world turns."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import UUID
 
 from combat import ActionEvent, AttackEvent, CombatEngine, CombatResult, NPCController
 from entities import Human
@@ -17,12 +18,51 @@ class ScheduledBout:
 
 
 @dataclass
+class BoutWager:
+    """Hold one spectator's accumulating stake on one fighter."""
+
+    fighter_id: UUID
+    amount: int
+
+
+@dataclass
+class PlayerBout:
+    """Expose a player fight to the same living world as any other bout."""
+
+    engine: CombatEngine
+    spectator_rounds: dict[UUID, int] = field(default_factory=dict)
+    spectator_experience: dict[UUID, int] = field(default_factory=dict)
+    wagers: dict[UUID, BoutWager] = field(default_factory=dict)
+
+    @property
+    def first(self) -> Human:
+        return self.engine.first
+
+    @property
+    def second(self) -> Human:
+        return self.engine.second
+
+    @property
+    def result(self) -> CombatResult | None:
+        return self.engine.result
+
+
+@dataclass
 class ActiveBout:
     """Own a running NPC fight while both fighters occupy the sands."""
 
     engine: CombatEngine
     first_controller: NPCController
     second_controller: NPCController
+    observed_rounds: int = 0
+    observation_interval: int = 0
+    spectator_rounds: dict[UUID, int] = field(default_factory=dict)
+    spectator_experience: dict[UUID, int] = field(default_factory=dict)
+    wagers: dict[UUID, BoutWager] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.observation_interval not in (3, 4):
+            self.observation_interval = 3 + (self.engine.seed % 2)
 
     @property
     def first(self) -> Human:
@@ -44,3 +84,12 @@ class ActiveBout:
             self.second_controller.choose_turn(self.second, self.first)
         )
         return attacks, self.engine.actions[action_start:]
+
+    def record_observed_round(self) -> bool:
+        """Record watched combat time and report when one world turn has elapsed."""
+        self.observed_rounds += 1
+        if self.observed_rounds < self.observation_interval:
+            return False
+        self.observed_rounds -= self.observation_interval
+        self.observation_interval = 7 - self.observation_interval
+        return True

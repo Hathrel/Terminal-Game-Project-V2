@@ -95,5 +95,16 @@ class FoundationTests(unittest.TestCase):
             5000
         )
 
+    def test_name_suggestion_does_not_reserve_an_abandoned_default(self):
+        original_names = Name_Generator.used_names
+        Name_Generator.used_names = ["Marcus Varro"]
+        try:
+            suggestion = Name_Generator.suggest_name()
+
+            self.assertNotEqual(suggestion, "Marcus Varro")
+            self.assertEqual(Name_Generator.used_names, ["Marcus Varro"])
+        finally:
+            Name_Generator.used_names = original_names
+
 if __name__ == "__main__":
     unittest.main()

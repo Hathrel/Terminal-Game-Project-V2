@@ -26,10 +26,11 @@ class Progression:
         if self.level % 3 == 0:
             self._bonus_points += 1
 
-    def gain_exp(self, amount: int) -> int:
+    def gain_exp(self, amount: int, apply_luck: bool = True) -> int:
         """Award experience and return the number of levels gained."""
         starting_level = self.level
-        self._current_experience += amount + self.stats.luck_boost(exp=True)
+        luck_bonus = self.stats.luck_boost(exp=True) if apply_luck else 0
+        self._current_experience += amount + luck_bonus
         while self._current_experience >= self.next_level_requirement:
             self._current_experience -= self.next_level_requirement
             self.__level_up()

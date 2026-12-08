@@ -32,23 +32,30 @@ The terminal explains its commands through `help`. Both interfaces operate on th
 - Room prose, ambient activity, combat narration, and the world ledger appear in a scrollable parchment-style narrative panel.
 - Every terminal action has a clickable counterpart. This includes looking around or at a nearby fighter, talking, full equipment removal, filtered match and death logs, named career histories, and inspection of active, retired, or dead gladiators.
 - The room screen keeps a scrollable **Here With You** rail beside the prose. Nearby names are also highlighted inside the narration; either name opens the same context menu for Look, Talk, Stats/Inspect, History, Challenge, and actions supplied by the current room.
+- Issuing a challenge opens a focused answer panel. The opponent's spoken acceptance or refusal, behavioral tells, witness reactions, and scheduling text are generated from the same resolved interaction and narration used by the terminal client.
 - Long rosters, inventories, market lists, schedules, challenge lists, histories, and world logs scroll with the mouse wheel.
 - Settings control fullscreen mode, text size, gradual text reveal, and debug logging.
 - Save Files can load, rename, duplicate, or delete career ledgers.
 - New Game+ accepts a living retired player, keeps their attributes, level, equipment, wealth, and record, resets their age, and builds a new stable of stronger peers.
+- New Game pre-populates the editable name field with a fresh Roman-themed name instead of reusing a fixed default. The terminal prompt supplies the same kind of randomized default when left blank.
 
 ## Core commands
 
 - Move with `north`, `south`, `east`, `west`, `up`, and `down`.
 - Use `roster`, `challenge <name>`, `accept <name>`, and `decline <name>` to negotiate bouts.
-- Use `schedule` to follow the finite arena queue, `watch` at the gate or gallery, and `fight` when your bout is called.
+- Use `schedule` to follow the finite arena queue, `watch` at the gate or gallery, and `fight` when your bout is called. In the gallery, `wager <fighter> <coins>` backs a live fighter or increases an existing wager.
 - During combat, `defend` grants a second choice: prepare to `parry`, `dodge`, `riposte`, or `counter`. A successful riposte disarms the opponent, who must spend a later action to `recover` the weapon.
 - Use `train` in the Training Yard and `rest` in the Stable or Infirmary.
 - Use `market`, `buy <number>`, and `sell <number>` in the Equipment Market.
-- Market and inventory transactions do not consume world turns; traveling between rooms still does.
+- Everyone enters a new career unarmed. The finite market carries randomized weapons—including spears—and complete armor material tiers, then changes its unsold stock every six world turns.
+- Market and inventory transactions do not consume world turns; traveling between rooms still does. NPCs buy from the same stock.
 - Review `stats`, `inventory`, `equipment`, `log`, `history <name>`, or `inspect <name>`.
 - Gladiator personality is never named in these views. It is expressed through decisions, dialogue, posture, and visible habits.
 - Each consecutive win adds 15 coins to that gladiator's visible streak purse. The next opponent to defeat them claims it and resets their streak; NPCs consider that money alongside health and experience when choosing challenges.
+- Training starts at 10 XP. Fighters below the active stable's average level receive a catch-up bonus, while fighters above it receive a penalty.
+- Gallery spectators earn one base XP for every four live rounds they physically watch, capped at three per bout. At the end, each qualifying spectator gets one rare chance for a `Luck × 10` serendipity bonus. Wagers pay even money, cannot switch sides once placed, and are settled from the actual result even after the bettor leaves; a runner delivers the player's payout or loss notice. NPCs use the same systems during every bout, including the player's; cautious fighters favor the gallery as a safer way to learn and earn.
+- A season lasts 20 world turns, giving each 10-fight full-year historical quota an 80-turn calendar in which travel, healing, and the arena queue can actually occur.
+- Every unique gladiator who refuses your challenge reduces that year's historical fight quota by one, down to a minimum of one. NPC careers receive the same allowance, but their challenge AI does not consider refusal progress and therefore cannot deliberately farm it.
 - The arena owner prefers eight active gladiators but imposes no cap. Recruitment probability follows a rising curve as the population falls below eight, remains possible above eight, and can bring several quiet arrivals in one world turn.
 - Fighters rise into a physical prime and decline by widening age bands. NPC retirement after fifty is a choice; those who remain active can eventually die naturally.
 - Allocate progression points with `spend <stat>`.

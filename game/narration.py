@@ -626,6 +626,22 @@ class WorldNarrator:
         return f"{record} {waiting} You are free to move and act until a runner calls you."
 
     @classmethod
+    def player_challenge(cls, game, outcome) -> list[str]:
+        """Render the same complete challenge exchange for every presentation."""
+        paragraphs = [cls.challenge(
+            game,
+            outcome.opponent,
+            outcome.decision,
+            outcome.origin
+        )]
+        if outcome.schedule_position is not None:
+            paragraphs.append(cls.challenge_scheduled(
+                outcome.opponent,
+                outcome.schedule_position
+            ))
+        return paragraphs
+
+    @classmethod
     def combat_aftermath(cls, player: Human, location: Scene, result: CombatResult) -> str:
         """Carry the player physically out of the arena after a completed bout."""
         if not player.alive:
@@ -749,8 +765,8 @@ class WorldNarrator:
         return [opening, f'"{remark}"']
 
     @classmethod
-    def player_training(cls, player: Human, levels: int) -> str:
-        endings = f"You gain 25 experience and {levels} level(s)."
+    def player_training(cls, player: Human, levels: int, experience: int = 10) -> str:
+        endings = f"The work earns {experience} experience and {levels} level(s)."
         return cls._variant((
             "You settle into your stance and work the practice post until each impact jars "
             f"your shoulders and sweat cuts paths through the dust on your skin. {endings}",
@@ -1118,6 +1134,55 @@ class WorldNarrator:
                     "They trade distance rather than blows, each refusing the trap offered by the other."
                 ), "quiet round"))
             return lines
+        if kind == ActivityType.SPECTATE:
+            if activity.amount > 1:
+                return [pick((
+                    f"A movement on the sands suddenly answers a question {actor} has struggled with for months. The rare insight is worth {activity.amount} experience.",
+                    f"By pure chance, {actor} sees the exchange from exactly the right angle. Everything falls into place at once. (+{activity.amount} experience.)",
+                    f"The fighters below repeat an obscure mistake from {actor}'s own training. Recognition arrives like lightning. (+{activity.amount} experience.)",
+                    f"For one fortunate instant, crowd, distance, and timing align, and {actor} understands the entire exchange. (+{activity.amount} experience.)"
+                ), "fortunate spectator lesson")]
+            return [pick((
+                f"{actor} watches a difficult exchange twice over in their mind, finding a lesson in it. (+{activity.amount} experience.)",
+                f"At the rail, {actor} quietly copies the fighters' footwork until the movement makes sense. (+{activity.amount} experience.)",
+                f"{actor} studies the mistake below rather than the crowd's reaction and comes away wiser. (+{activity.amount} experience.)",
+                f"A feint on the sands catches {actor}'s attention. They test the answer with one small shift of stance. (+{activity.amount} experience.)"
+            ), "spectator lesson")]
+        if kind == ActivityType.WAGER:
+            return [pick((
+                f"{actor} slides {activity.amount} coins to the gallery bookmaker and backs {target}. The wager now stands at {activity.detail} coins.",
+                f"The bookmaker bites one of {actor}'s {activity.amount} coins, then marks {target}'s name. Total stake: {activity.detail} coins.",
+                f"{actor} adds {activity.amount} coins beside {target}'s mark on the betting slate. {activity.detail} coins now ride on the result.",
+                f"With one last look at the sands, {actor} puts {activity.amount} coins on {target}, raising the wager to {activity.detail}."
+            ), "gallery wager")]
+        if kind == ActivityType.WAGER_RESULT:
+            if activity.observation == Observation.NOTIFIED:
+                if activity.detail == "won":
+                    return [pick((
+                        f"A bookmaker's runner finds {actor} and presses a purse of {activity.amount} coins into their hand. The wager on {target} won.",
+                        f"A gallery clerk catches up with {actor}: {target} prevailed, and the betting board owes {activity.amount} coins.",
+                        f"Word arrives from the gallery with the bookmaker's runner and {activity.amount} coins. {actor}'s wager on {target} was good.",
+                        f"A breathless betting runner delivers {activity.amount} coins to {actor}; {target} won after they left the gallery."
+                    ), "distant winning wager notice")]
+                return [pick((
+                    f"A bookmaker's runner finds {actor} with unwelcome news: {target} lost, and so did the {activity.amount} coins wagered on them.",
+                    f"A gallery clerk catches up with {actor} and reports that the {activity.amount}-coin wager on {target} is gone.",
+                    f"Word reaches {actor} from the betting board: {target} was defeated, costing them {activity.amount} coins.",
+                    f"A runner from the gallery delivers the result without ceremony. {actor}'s {activity.amount} coins on {target} were lost."
+                ), "distant losing wager notice")]
+            if activity.detail == "won":
+                return [pick((
+                    f"The bookmaker counts {activity.amount} coins back to {actor}; the wager on {target} was good.",
+                    f"{actor} presents the winning mark for {target} and collects {activity.amount} coins from the betting board.",
+                    f"A sour-faced bookmaker pays {actor} {activity.amount} coins for correctly backing {target}.",
+                    f"{target}'s victory turns {actor}'s wager into a {activity.amount}-coin payout."
+                ), "winning wager")]
+            return [pick((
+                f"The bookmaker sweeps away {actor}'s {activity.amount}-coin wager on {target}.",
+                f"{actor}'s mark beside {target} is crossed out. The bookmaker keeps all {activity.amount} coins.",
+                f"The result settles the matter: {actor} loses {activity.amount} coins on {target}.",
+                f"{actor} watches the bookmaker pocket the {activity.amount} coins that rode on {target}."
+            ), "losing wager")]
         if kind == ActivityType.BOUT_RESULT:
             if activity.observation == Observation.OVERHEARD:
                 sounds = {

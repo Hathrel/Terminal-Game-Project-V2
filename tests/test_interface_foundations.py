@@ -3,11 +3,13 @@
 import shutil
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from combat import CombatAction, CombatChoice
 from equipment.armor import Helmet
-from equipment.weapons import Fists
-from game import GameState, save_game
+from equipment.materials import Bronze
+from equipment.weapons import Dagger, Fists
+from game import GameState, load_game, save_game
 from game.player_bout import PlayerBoutSession
 from game.events import WorldEvent
 from game.narration import WorldNarrator
@@ -15,6 +17,7 @@ from game.player_actions import equip_item, unequip_armor, unequip_weapon
 from game.pygame_app import ClickTarget, GRAPHICAL_COMMANDS, PygameGame, pygame
 from game.save_library import SaveLibrary
 from game.settings import GameSettings
+from game.terminal import TerminalGame
 from utils import Armor_Slot, WeaponSlot
 from world import TimeKeeping
 from world.scenes import Direction
@@ -164,7 +167,38 @@ class PlayerBoutSessionTests(unittest.TestCase):
         self.assertEqual(game.player.losses, 1)
         self.assertEqual(opponent.wins, 1)
         self.assertIs(game.locations.location_of(game.player), game.rooms["arena_gate"])
-        self.assertIs(game.locations.location_of(opponent), game.rooms["arena_gate"])
+        self.assertIsNot(game.locations.location_of(opponent), game.rooms["sands"])
+
+    def test_npc_spectator_treats_player_bout_as_a_live_arena_event(self):
+        game = GameState.new("Round Player")
+        opponent, spectator = game.opponents[:2]
+        spectator.personality = "cowardly"
+        spectator.inventory.money = 20
+        opponent.progression.level = 5
+        game.locations.move(spectator, Direction.NORTH)
+        game.locations.move(spectator, Direction.UP)
+        game.locations.move(game.player, Direction.NORTH)
+        game.locations.move(opponent, Direction.NORTH)
+        game.schedule_bout(game.player, opponent)
+        game.bout_queue[0].called = True
+
+        session = PlayerBoutSession.from_called_bout(game, seed=41)
+        with patch("game.game_state.randint", return_value=1):
+            placed = game._npc_consider_wager(spectator)
+
+        self.assertTrue(placed)
+        self.assertIs(game.live_bout, session.bout)
+        self.assertIn(spectator.id, session.bout.wagers)
+        wager = session.bout.wagers[spectator.id]
+        expected_money = 20 - wager.amount
+        if wager.fighter_id == opponent.id:
+            expected_money += wager.amount * 2
+
+        session.advance(CombatChoice(CombatAction.YIELD))
+
+        self.assertEqual(session.bout.spectator_rounds[spectator.id], 1)
+        self.assertEqual(spectator.inventory.money, expected_money)
+        self.assertIsNone(game.live_bout)
 
 
 class SettingsTests(unittest.TestCase):
@@ -209,7 +243,7 @@ class GraphicalCommandParityTests(unittest.TestCase):
             "north", "south", "east", "west", "up", "down", "go",
             "look", "l", "help", "stats", "inspect", "roster",
             "inventory", "equipment", "challenge", "accept", "decline",
-            "schedule", "fight", "enter", "watch", "train", "rest",
+            "schedule", "fight", "enter", "watch", "wager", "train", "rest",
             "market", "buy", "sell", "equip", "unequip", "spend",
             "log", "history", "talk", "save", "retire", "quit", "exit",
             "attack", "defend", "yield", "recover", "parry", "dodge",
@@ -217,6 +251,33 @@ class GraphicalCommandParityTests(unittest.TestCase):
         }
 
         self.assertEqual(GRAPHICAL_COMMANDS, terminal_commands)
+
+    def test_new_game_page_is_populated_with_a_generated_default_name(self):
+        app = PygameGame.__new__(PygameGame)
+        app.input_value = ""
+
+        with patch(
+            "game.pygame_app.Name_Generator.suggest_name",
+            return_value="Aulus Vindex"
+        ):
+            app._open_page("new")
+
+        self.assertEqual(app.input_value, "Aulus Vindex")
+        self.assertTrue(app.input_active)
+
+    def test_terminal_blank_name_uses_a_generated_default(self):
+        game = TerminalGame(
+            input_function=lambda _prompt: "",
+            save_path=TEST_DATA / "missing_default_name_save.json"
+        )
+
+        with patch(
+            "game.terminal.Name_Generator.suggest_name",
+            return_value="Lucius Falco"
+        ):
+            started = game._start_game()
+
+        self.assertEqual(started.player.name, "Lucius Falco")
 
     @unittest.skipIf(pygame is None, "Pygame is not available")
     def test_long_button_labels_fit_at_the_largest_text_scale(self):
@@ -236,11 +297,10 @@ class GraphicalCommandParityTests(unittest.TestCase):
     def test_shared_equipment_actions_can_remove_weapon_and_armor(self):
         game = GameState.new("Equipment Keeper")
         player = game.player
-        dagger = player.inventory.main_weapon
-        helmet = next(
-            item.copy() for item in game.catalog
-            if isinstance(item, Helmet)
-        )
+        dagger = Dagger("Dagger", Bronze())
+        player.inventory.add(dagger)
+        player.inventory.equip_weapon(dagger, WeaponSlot.MAIN_HAND)
+        helmet = Helmet("Helmet", Bronze())
         player.inventory.add(helmet)
 
         self.assertTrue(equip_item(player, helmet))
@@ -294,6 +354,40 @@ class GraphicalCommandParityTests(unittest.TestCase):
 
         labels = {target.label for target in app.buttons}
         self.assertEqual(labels, expected)
+
+    @unittest.skipIf(pygame is None, "Pygame is not available")
+    def test_challenge_answer_matches_terminal_and_holds_graphical_focus(self):
+        path = TEST_DATA / "interface_challenge_parity.json"
+        base = GameState.new("Challenge Speaker")
+        base.opponents[0].personality = "balanced"
+        opponent_name = base.opponents[0].name
+        save_game(base, path)
+        try:
+            terminal_game = load_game(path)
+            graphical_game = load_game(path)
+            terminal_output = []
+            terminal = TerminalGame(output_function=terminal_output.append)
+            terminal.game = terminal_game
+
+            terminal._challenge([opponent_name])
+
+            app = self._room_app()
+            app.game = graphical_game
+            app.selected_fighter = next(
+                fighter for fighter in graphical_game.opponents
+                if fighter.name == opponent_name
+            )
+            app._challenge_selected()
+
+            expected = [paragraph.lstrip("\n") for paragraph in terminal_output]
+            self.assertEqual(app.challenge_response, expected)
+            self.assertEqual(app.view, "challenge_response")
+            self.assertTrue(any(
+                opponent_name in paragraph and '"' in paragraph
+                for paragraph in app.challenge_response
+            ))
+        finally:
+            path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
