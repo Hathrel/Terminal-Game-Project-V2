@@ -295,6 +295,28 @@ class GraphicalCommandParityTests(unittest.TestCase):
 
         self.assertLessEqual(rendered.get_width(), 236)
 
+    @unittest.skipIf(pygame is None, "Pygame is not available")
+    def test_arena_master_schedule_entries_wrap_inside_the_panel(self):
+        app = self._room_app()
+        first, second = app.game.opponents[:2]
+        first._name = "Quintus Aurelius Longinus"
+        second._name = "Tiberius Claudius Maximus"
+        app.game.schedule_bout(first, second)
+        bout = app.game.bout_queue[0]
+        bout.organizer_bout = True
+        bout.call(app.game._world_turn_number(), 2)
+        width = 260
+
+        name_lines, status_lines = app._schedule_entry_lines(1, bout, width)
+
+        self.assertGreater(len(name_lines) + len(status_lines), 2)
+        self.assertTrue(all(
+            app.font_subheading.size(line)[0] <= width for line in name_lines
+        ))
+        self.assertTrue(all(
+            app.font_small.size(line)[0] <= width - 18 for line in status_lines
+        ))
+
     def test_shared_equipment_actions_can_remove_weapon_and_armor(self):
         game = GameState.new("Equipment Keeper")
         player = game.player

@@ -1340,31 +1340,79 @@ class PygameGame:
     def _draw_schedule(self, box) -> None:
         assert self.game is not None
         y = self._overlay_title(box, "ARENA SCHEDULE")
+        text_x = box.x + 45
+        text_width = box.w - 90
         if self.game.active_bout:
             bout = self.game.active_bout
             line = f"ON THE SANDS · {bout.first.name} against {bout.second.name} · Round {bout.engine.round_number}"
-            self.screen.blit(self.font_subheading.render(line, True, self.RED), (box.x + 45, y))
-            y += 55
+            y = self._draw_wrapped(
+                line,
+                pygame.Rect(text_x, y, text_width, self.font_subheading.get_linesize() * 2),
+                self.font_subheading,
+                self.RED
+            ) + 18
         if not self.game.bout_queue:
-            self.screen.blit(self.font_body.render("No later bouts are written on the tablet.", True, self.MUTED_INK), (box.x + 45, y))
-        visible_count = max(1, (box.bottom - y - 25) // 42)
-        self.list_offset = min(self.list_offset, max(0, len(self.game.bout_queue) - visible_count))
+            self.screen.blit(
+                self.font_body.render(
+                    "No later bouts are written on the tablet.", True, self.MUTED_INK
+                ),
+                (text_x, y)
+            )
+            return
+
+        self.list_offset = min(
+            self.list_offset,
+            max(0, len(self.game.bout_queue) - 1)
+        )
         scheduled = list(enumerate(self.game.bout_queue, 1))
-        for position, bout in scheduled[self.list_offset:self.list_offset + visible_count]:
-            authority = " · ARENA MASTER" if bout.organizer_bout else " · EXHIBITION"
-            called = (
-                f" · CALLED BY {self.game.calendar_label(bout.report_deadline)}"
-                if bout.called and bout.report_deadline is not None else ""
+        bottom = box.bottom - 38
+        drawn = 0
+        for position, bout in scheduled[self.list_offset:]:
+            name_lines, status_lines = self._schedule_entry_lines(
+                position, bout, text_width
             )
-            line = self.font_subheading.render(
-                f"{position}. {bout.first.name} against {bout.second.name}"
-                f"{authority}{called}", True, self.INK
+            row_height = (
+                len(name_lines) * self.font_subheading.get_linesize()
+                + len(status_lines) * self.font_small.get_linesize()
+                + 15
             )
-            self.screen.blit(line, (box.x + 45, y))
-            y += 42
-        if len(self.game.bout_queue) > visible_count:
-            hint = self.font_small.render("Mouse wheel for later bouts", True, self.MUTED_INK)
+            if drawn and y + row_height > bottom:
+                break
+            for line in name_lines:
+                if y + self.font_subheading.get_linesize() > bottom:
+                    break
+                self.screen.blit(
+                    self.font_subheading.render(line, True, self.INK),
+                    (text_x, y)
+                )
+                y += self.font_subheading.get_linesize()
+            for line in status_lines:
+                if y + self.font_small.get_linesize() > bottom:
+                    break
+                self.screen.blit(
+                    self.font_small.render(line, True, self.MUTED_INK),
+                    (text_x + 18, y)
+                )
+                y += self.font_small.get_linesize()
+            y += 15
+            drawn += 1
+
+        if self.list_offset > 0 or self.list_offset + drawn < len(self.game.bout_queue):
+            hint = self.font_small.render(
+                "Mouse wheel for more bouts", True, self.MUTED_INK
+            )
             self.screen.blit(hint, (box.right - hint.get_width() - 45, box.bottom - 25))
+
+    def _schedule_entry_lines(self, position, bout, width: int) -> tuple[list[str], list[str]]:
+        """Wrap a schedule entry into bounded name and authority lines."""
+        name = f"{position}. {bout.first.name} against {bout.second.name}"
+        status = "ARENA MASTER" if bout.organizer_bout else "EXHIBITION"
+        if bout.called and bout.report_deadline is not None:
+            status += f" · CALLED · REPORT BY {self.game.calendar_label(bout.report_deadline)}"
+        return (
+            self._wrap_lines(name, self.font_subheading, width),
+            self._wrap_lines(status, self.font_small, max(1, width - 18))
+        )
 
     def _draw_wager(self, box) -> None:
         assert self.game is not None
