@@ -5,13 +5,13 @@ from stats import StatBlock
 from .entity import Entity
 from utils import Controller_Type
 from world import AgingEntity
-from equipment import Inventory
 
 class Human(Entity, AgingEntity):
     """A human character with attributes, health, and an inventory."""
 
     def __init__(self, name: str, age: int, controller: Controller_Type):
         """Initialize a level-one character with default attributes and an empty inventory."""
+        from equipment import Inventory
 
         super().__init__(name)
         AgingEntity.__init__(self, age)
