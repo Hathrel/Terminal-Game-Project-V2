@@ -6,23 +6,48 @@ class Name_Generator:
     """Generate names and track those already assigned."""
 
     used_names: list[str] = []
-    first_names = ["Nicostratus", "Sostratus", "Patricius", "Leonius", "Beringarius", "Nerva", "Saul", "Demetrius", "Viggo", "Philandrus", "Philocrates", "Ladislaus", "Amatus", "Fidelis"]
-    last_names = ["Procillus", "Cossus", "Clineas", "Blasio", "Laevinus", "Regillensis", "Pictor", "Libo", "Spinther", "Rutilus", "Mocilla", "Sacerdos", "Sisenna", "Crus", "Potitus"]
+    first_names = [
+        "Aelianus", "Aelius", "Agrippa", "Amatus", "Appius", "Aquilinus",
+        "Aulus", "Balbus", "Beringarius", "Brutus", "Caeso", "Cassian",
+        "Cato", "Decimus", "Demetrius", "Drusus", "Faustus", "Felix",
+        "Fidelis", "Flavius", "Gaius", "Galen", "Germanus", "Hadrian",
+        "Horatius", "Kaeso", "Ladislaus", "Laelius", "Leonius", "Lucan",
+        "Lucius", "Magnus", "Manius", "Marcus", "Marcellus", "Maximus",
+        "Nero", "Nerva", "Nicostratus", "Octavian", "Otho", "Patricius",
+        "Philandrus", "Philocrates", "Primus", "Publius", "Quintus",
+        "Remus", "Rufinus", "Sabinus", "Saul", "Secundus", "Septimus",
+        "Sextus", "Silvanus", "Sostratus", "Tacitus", "Tertius", "Tiberius",
+        "Titus", "Valens", "Varro", "Viggo", "Vitus"
+    ]
+    last_names = [
+        "Aemilianus", "Ahenobarbus", "Albinus", "Aquila", "Aquilinus",
+        "Arcadius", "Asellio", "Aurelius", "Avitus", "Balearicus", "Blasio",
+        "Bracchus", "Caecus", "Calvus", "Capito", "Cassius", "Celer",
+        "Cicero", "Cincinnatus", "Clineas", "Corvinus", "Cossus", "Crassus",
+        "Crus", "Decianus", "Dentatus", "Draconis", "Falco", "Felicianus",
+        "Flaccus", "Gallus", "Geminus", "Glabrio", "Gracchus", "Helvius",
+        "Laevinus", "Lentulus", "Libo", "Longinus", "Lucullus", "Lupus",
+        "Marcellinus", "Marcellus", "Maro", "Merula", "Metellus", "Mocilla",
+        "Nasica", "Naso", "Nepos", "Niger", "Octavius", "Paetus", "Pictor",
+        "Piso", "Plancus", "Potitus", "Priscus", "Procillus", "Regillensis",
+        "Rufus", "Rutilus", "Sabinus", "Sacerdos", "Saturninus", "Scaevola",
+        "Scaurus", "Seneca", "Severus", "Sisenna", "Spinther", "Strabo",
+        "Sulla", "Tacitus", "Thrax", "Torquatus", "Tullius", "Valerian",
+        "Varianus", "Varro", "Vespillo", "Vindex", "Vulpes"
+    ]
 
     @staticmethod
     def assign_name() -> str:
-        """Generate and record an unused name, or raise RuntimeError after failed attempts."""
-        name = None
-        loop_counter = len(Name_Generator.first_names) * len(Name_Generator.last_names)
-        while (name is None or name in Name_Generator.used_names) and loop_counter > 0:
-            name = choice(Name_Generator.first_names) + " " + choice(Name_Generator.last_names) 
-            loop_counter -= 1
-        if name in Name_Generator.used_names:
-            raise RuntimeError("Failed to generate a unique name")
-        if name is not None:
-            Name_Generator.used_names.append(name)
-        else:
-            raise RuntimeError("Failed to generate a name")
+        """Choose and record an unused name from the full combination pool."""
+        used_names = set(Name_Generator.used_names)
+        available_names = [
+            f"{first} {last}"
+            for first in Name_Generator.first_names
+            for last in Name_Generator.last_names
+            if f"{first} {last}" not in used_names
+        ]
+        if not available_names:
+            raise RuntimeError("The gladiator name pool is exhausted.")
+        name = choice(available_names)
+        Name_Generator.used_names.append(name)
         return name
-
-

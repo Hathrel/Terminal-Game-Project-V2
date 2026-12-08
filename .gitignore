@@ -315,6 +315,17 @@ paket-files/
 # Python Tools for Visual Studio (PTVS)
 __pycache__/
 *.pyc
+savegame.json
+saves/
+logs/
+settings.json
+.pip-cache/
+.pip-temp/
+.venv*/
+tests/.test_data/*.json
+tests/.test_data/*/
+!tests/.test_data/.gitkeep
+tmp*/
 
 # Cake - Uncomment if you are using it
 # tools/**

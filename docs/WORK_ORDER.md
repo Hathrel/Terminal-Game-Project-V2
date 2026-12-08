@@ -1,5 +1,7 @@
 # Gladiator Simulator Work Order
 
+> **Playable implementation:** `AI_Workbench` now contains a complete terminal-game vertical slice covering shared combat, NPC autonomy, progression, equipment commerce, connected locations, training, recovery, aging, retirement, event history, and JSON persistence. See `README.md` for operation and `docs/PLAYABLE_MVP.md` for the concrete defaults chosen where this prospective work order remained open. Unchecked items below remain useful expansion or deeper-balancing work rather than launch blockers for the playable version.
+
 ## 1. Project boilerplate and shared utilities
 
 - [x] Organize Python source into entity, equipment, utility, dialogue, and debugging modules.

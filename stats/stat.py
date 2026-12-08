@@ -12,5 +12,13 @@ class Stat:
         return self._base // self.__divisor
 
     def assign(self, num: int) -> int:
-       self._base += num
-       return num
+        if num < 0:
+            raise ValueError("Stat assignments cannot be negative.")
+        self._base += num
+        return num
+
+    def set_base(self, num: int):
+        """Restore a positive base value from saved state."""
+        if num < 1:
+            raise ValueError("Stats cannot be lower than one.")
+        self._base = num

@@ -1,0 +1,1747 @@
+"""Pygame presentation and event loop for the Gladiator Simulator."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from random import Random
+from typing import Callable
+
+try:
+    import pygame
+except ImportError:  # The terminal adapter remains usable without the optional UI dependency.
+    pygame = None
+
+from combat import CombatAction, CombatChoice, DefenseReaction
+from entities import Armor, Human, Shield, Weapon
+from equipment.weapons import Fists
+from utils import Armor_Slot, Stat_Enum, WeaponSlot
+from world import TimeKeeping
+from world.scenes import Direction
+
+from .game_state import GameState
+from .logging_config import app_logger, configure_logging
+from .narration import WorldNarrator
+from .persistence import load_game, save_game
+from .player_actions import equip_item, unequip_armor, unequip_weapon
+from .player_bout import PlayerBoutSession
+from .save_library import SaveLibrary, SaveSummary
+from .settings import GameSettings
+
+
+# This is the parity contract with TerminalGame. Aliases share a graphical route
+# because the graphical interface expresses intent with buttons instead of words.
+GRAPHICAL_COMMAND_GROUPS = (
+    (("north", "south", "east", "west", "up", "down", "go"), "room direction buttons"),
+    (("look", "l"), "Look Around and nearby-fighter Look buttons"),
+    (("help",), "More Actions / Help"),
+    (("stats", "spend"), "Stats and fighter inspection screens"),
+    (("inspect", "history"), "Gladiator Archive"),
+    (("roster", "talk", "challenge"), "Roster fighter actions"),
+    (("inventory", "equip", "sell"), "Footchest item actions"),
+    (("equipment", "unequip"), "Equipment screen"),
+    (("accept", "decline"), "Answer Challenge screen"),
+    (("schedule",), "Arena Schedule screen"),
+    (("fight", "enter"), "Enter Called Bout button"),
+    (("watch",), "Watch Bout button"),
+    (("train",), "Training Yard action"),
+    (("rest",), "Stable and Infirmary action"),
+    (("market", "buy"), "Equipment Market"),
+    (("log",), "World Log filters"),
+    (("save",), "More Actions and main menu"),
+    (("retire",), "Career screen"),
+    (("quit", "exit"), "More Actions and main menu"),
+    (("attack", "defend", "yield", "recover"), "combat action buttons"),
+    (("parry", "dodge", "riposte", "counter"), "defense reaction buttons")
+)
+GRAPHICAL_COMMANDS = frozenset(
+    command
+    for commands, _route in GRAPHICAL_COMMAND_GROUPS
+    for command in commands
+)
+
+
+@dataclass
+class ClickTarget:
+    rect: object
+    action: Callable[[], None]
+    enabled: bool = True
+    label: str = ""
+
+
+class PygameGame:
+    """Draw and drive the shared world through a mouse-first Pygame interface."""
+
+    WIDTH = 1280
+    HEIGHT = 760
+    FPS = 60
+
+    INK = (52, 35, 25)
+    MUTED_INK = (104, 76, 54)
+    PARCHMENT = (223, 199, 151)
+    PALE_PARCHMENT = (239, 221, 181)
+    DARK = (24, 19, 19)
+    DARK_RED = (91, 24, 27)
+    RED = (139, 38, 37)
+    GOLD = (199, 154, 63)
+    PALE_GOLD = (230, 202, 128)
+    STONE = (67, 61, 57)
+    GREEN = (68, 111, 70)
+    DISABLED = (88, 78, 70)
+
+    def __init__(
+        self,
+        save_directory: str | Path = "saves",
+        settings_path: str | Path = "settings.json"
+    ):
+        if pygame is None:
+            raise RuntimeError(
+                "Pygame is not installed. Run 'python -m pip install -r requirements.txt' "
+                "with Python 3.11-3.13, or launch the terminal interface with '--terminal'."
+            )
+        self.settings_path = Path(settings_path)
+        self.settings = GameSettings.load(self.settings_path)
+        configure_logging(self.settings.debug_logging)
+        self.library = SaveLibrary(save_directory)
+        self.library.import_legacy()
+
+        pygame.init()
+        pygame.display.set_caption("Gladiator Simulator")
+        self.windowed_size = (self.WIDTH, self.HEIGHT)
+        self.screen = self._create_display()
+        self.clock = pygame.time.Clock()
+        self.running = True
+        self.page = "menu"
+        self.view = "room"
+        self.game: GameState | None = None
+        self.current_save: Path | None = None
+        self.selected_save: Path | None = None
+        self.selected_fighter = None
+        self.history_fighter = None
+        self.context_anchor = None
+        self.selected_index = 0
+        self.list_offset = 0
+        self.room_people_offset = 0
+        self.room_people_rect = None
+        self.log_filter = "all"
+        self.input_value = ""
+        self.input_active = False
+        self.confirm_delete: Path | None = None
+        self.buttons: list[ClickTarget] = []
+        self.story: list[str] = []
+        self.story_scroll = 0
+        self.story_started = 0
+        self.story_reveal_from = 0
+        self.notice = ""
+        self.notice_until = 0
+        self.session: PlayerBoutSession | None = None
+        self.combat_done = False
+        self.defense_menu = False
+        self._make_fonts()
+        self._make_background()
+        app_logger().info("Pygame application initialized")
+
+    def _create_display(self):
+        if self.settings.fullscreen:
+            return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        return pygame.display.set_mode(self.windowed_size, pygame.RESIZABLE)
+
+    def _make_fonts(self) -> None:
+        scale = self.settings.text_scale
+        self.font_title = pygame.font.SysFont("cinzel,georgia,timesnewroman", int(52 * scale), bold=True)
+        self.font_heading = pygame.font.SysFont("cinzel,georgia,timesnewroman", int(28 * scale), bold=True)
+        self.font_subheading = pygame.font.SysFont("palatinolinotype,georgia", int(21 * scale), bold=True)
+        self.font_body = pygame.font.SysFont("palatinolinotype,georgia", int(18 * scale))
+        self.font_small = pygame.font.SysFont("palatinolinotype,georgia", int(15 * scale))
+        self.font_button = pygame.font.SysFont("cinzel,georgia", int(16 * scale), bold=True)
+
+    def _make_background(self) -> None:
+        width, height = self.screen.get_size()
+        surface = pygame.Surface((width, height))
+        surface.fill(self.DARK)
+        for y in range(height):
+            shade = int(22 + 16 * (y / max(height, 1)))
+            pygame.draw.line(surface, (shade, max(shade - 5, 0), max(shade - 6, 0)), (0, y), (width, y))
+        randomizer = Random(83)
+        for _ in range(max(600, width * height // 1200)):
+            x = randomizer.randrange(width)
+            y = randomizer.randrange(height)
+            tone = randomizer.choice(((70, 55, 46), (32, 27, 25), (90, 67, 47)))
+            surface.set_at((x, y), tone)
+        column_width = max(52, width // 18)
+        for x in (25, width - column_width - 25):
+            pygame.draw.rect(surface, (57, 52, 48), (x, 60, column_width, height - 90), border_radius=8)
+            pygame.draw.rect(surface, (93, 80, 67), (x + 8, 60, 7, height - 90), border_radius=3)
+            pygame.draw.rect(surface, (32, 29, 28), (x + column_width - 12, 60, 7, height - 90), border_radius=3)
+            pygame.draw.rect(surface, (77, 68, 61), (x - 10, 45, column_width + 20, 23), border_radius=4)
+        self.background = surface
+
+    def run(self) -> None:
+        """Run until the window closes or Quit is selected."""
+        while self.running:
+            self._handle_events()
+            self.buttons.clear()
+            self.screen.blit(self.background, (0, 0))
+            try:
+                self._draw()
+            except Exception:
+                app_logger().exception("Unhandled drawing error page=%s view=%s", self.page, self.view)
+                self.notice = "The interface encountered an error. See logs/gladiator.log."
+                self.notice_until = pygame.time.get_ticks() + 5000
+                self.page = "menu"
+            self._draw_notice()
+            pygame.display.flip()
+            self.clock.tick(self.FPS)
+        pygame.quit()
+
+    def _handle_events(self) -> None:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                self.running = False
+            elif event.type == pygame.VIDEORESIZE and not self.settings.fullscreen:
+                self.windowed_size = (max(event.w, 1100), max(event.h, 760))
+                self.screen = pygame.display.set_mode(self.windowed_size, pygame.RESIZABLE)
+                self._make_background()
+            elif event.type == pygame.KEYDOWN:
+                self._handle_key(event)
+            elif event.type == pygame.MOUSEWHEEL:
+                if self.page in ("game", "combat") and self.view == "room":
+                    if self.room_people_rect is not None and self.room_people_rect.collidepoint(pygame.mouse.get_pos()):
+                        self.room_people_offset = max(0, self.room_people_offset - event.y)
+                    else:
+                        self.story_scroll = max(0, self.story_scroll + event.y * 3)
+                else:
+                    self.list_offset = max(0, self.list_offset - event.y)
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                for target in reversed(self.buttons):
+                    if target.enabled and target.rect.collidepoint(event.pos):
+                        try:
+                            target.action()
+                        except Exception as error:
+                            app_logger().exception("UI action failed page=%s view=%s", self.page, self.view)
+                            self._flash(str(error))
+                        break
+
+    def _handle_key(self, event) -> None:
+        if event.key == pygame.K_ESCAPE:
+            if self.page in ("game", "combat") and self.view != "room":
+                self.view = "room"
+                self.input_active = False
+            elif self.page != "menu" and self.page != "combat":
+                self.page = "menu"
+                self.input_active = False
+            return
+        if not self.input_active:
+            return
+        if event.key == pygame.K_RETURN:
+            if self.page == "new":
+                self._start_new_game()
+            elif self.page == "manage" and self.selected_save:
+                self._apply_rename()
+        elif event.key == pygame.K_BACKSPACE:
+            self.input_value = self.input_value[:-1]
+        elif event.unicode and event.unicode.isprintable() and len(self.input_value) < 36:
+            self.input_value += event.unicode
+
+    def _draw(self) -> None:
+        if self.page == "menu":
+            self._draw_menu()
+        elif self.page == "new":
+            self._draw_new_game()
+        elif self.page in ("load", "plus", "manage"):
+            self._draw_save_browser()
+        elif self.page == "settings":
+            self._draw_settings()
+        elif self.page == "game":
+            self._draw_game()
+        elif self.page == "combat":
+            self._draw_combat()
+
+    def _draw_header(self, title: str, subtitle: str = "") -> None:
+        width = self.screen.get_width()
+        title_surface = self.font_title.render(title, True, self.PALE_GOLD)
+        self.screen.blit(title_surface, ((width - title_surface.get_width()) // 2, 38))
+        pygame.draw.line(self.screen, self.GOLD, (width // 2 - 260, 101), (width // 2 + 260, 101), 2)
+        if subtitle:
+            sub = self.font_small.render(subtitle, True, (190, 174, 151))
+            self.screen.blit(sub, ((width - sub.get_width()) // 2, 110))
+
+    def _panel(self, rect, pale: bool = False) -> None:
+        shadow = rect.move(7, 8)
+        pygame.draw.rect(self.screen, (10, 8, 8), shadow, border_radius=8)
+        pygame.draw.rect(self.screen, self.PALE_PARCHMENT if pale else self.PARCHMENT, rect, border_radius=8)
+        pygame.draw.rect(self.screen, self.GOLD, rect, 2, border_radius=8)
+        pygame.draw.rect(self.screen, (110, 70, 38), rect.inflate(-10, -10), 1, border_radius=5)
+
+    def _button(
+        self,
+        rect,
+        label: str,
+        action: Callable[[], None],
+        enabled: bool = True,
+        selected: bool = False,
+        danger: bool = False
+    ) -> None:
+        mouse = pygame.mouse.get_pos()
+        hovered = enabled and rect.collidepoint(mouse)
+        if not enabled:
+            color = self.DISABLED
+        elif danger:
+            color = (132, 39, 39) if not hovered else (166, 52, 47)
+        elif selected:
+            color = self.GOLD
+        else:
+            color = self.DARK_RED if not hovered else self.RED
+        pygame.draw.rect(self.screen, (12, 10, 9), rect.move(3, 4), border_radius=5)
+        pygame.draw.rect(self.screen, color, rect, border_radius=5)
+        pygame.draw.rect(self.screen, self.PALE_GOLD if enabled else (125, 116, 107), rect, 1, border_radius=5)
+        text_color = self.INK if selected else ((243, 225, 184) if enabled else (155, 146, 137))
+        rendered = self._render_button_label(label, text_color, rect.w - 12)
+        self.screen.blit(rendered, rendered.get_rect(center=rect.center))
+        self.buttons.append(ClickTarget(rect, action, enabled, label))
+
+    def _render_button_label(self, label: str, color, max_width: int):
+        """Render a complete button label, shrinking it only when space requires it."""
+        rendered = self.font_button.render(label, True, color)
+        if rendered.get_width() <= max_width:
+            return rendered
+
+        rendered = self.font_small.render(label, True, color)
+        if rendered.get_width() <= max_width:
+            return rendered
+
+        scale = max_width / rendered.get_width()
+        fitted_height = max(1, round(rendered.get_height() * scale))
+        return pygame.transform.smoothscale(rendered, (max_width, fitted_height))
+
+    def _draw_menu(self) -> None:
+        width, height = self.screen.get_size()
+        self._draw_header("GLADIATOR SIMULATOR", "Fortune favors no one. The sands remember everyone.")
+        panel = pygame.Rect(width // 2 - 260, 150, 520, min(545, height - 180))
+        self._panel(panel)
+        options = (
+            ("CONTINUE", self._continue_game, self.game is not None),
+            ("SAVE GAME", self._save_current, self.game is not None),
+            ("NEW GAME", lambda: self._open_page("new"), True),
+            ("LOAD GAME", lambda: self._open_page("load"), bool(self.library.summaries())),
+            ("NEW GAME +", lambda: self._open_page("plus"), any(s.eligible_for_new_game_plus for s in self.library.summaries())),
+            ("SAVE FILES", lambda: self._open_page("manage"), bool(self.library.summaries())),
+            ("SETTINGS", lambda: self._open_page("settings"), True),
+            ("QUIT", self._quit, True)
+        )
+        y = panel.y + 33
+        for label, action, enabled in options:
+            self._button(pygame.Rect(panel.x + 75, y, panel.w - 150, 48), label, action, enabled)
+            y += 59
+
+    def _open_page(self, page: str) -> None:
+        self.page = page
+        self.view = "room"
+        self.selected_save = None
+        self.list_offset = 0
+        self.confirm_delete = None
+        self.input_active = page == "new"
+        self.input_value = "" if page == "new" else self.input_value
+
+    def _draw_new_game(self) -> None:
+        width = self.screen.get_width()
+        self._draw_header("NEW CAREER", "A name is the first wager placed against oblivion.")
+        panel = pygame.Rect(width // 2 - 330, 190, 660, 340)
+        self._panel(panel, True)
+        prompt = self.font_heading.render("Name your gladiator", True, self.INK)
+        self.screen.blit(prompt, (panel.x + 55, panel.y + 45))
+        input_rect = pygame.Rect(panel.x + 55, panel.y + 110, panel.w - 110, 58)
+        pygame.draw.rect(self.screen, (250, 237, 204), input_rect, border_radius=4)
+        pygame.draw.rect(self.screen, self.RED if self.input_active else self.MUTED_INK, input_rect, 2, border_radius=4)
+        value = self.input_value or "Marcus Varro"
+        color = self.INK if self.input_value else (135, 112, 87)
+        rendered = self.font_subheading.render(value, True, color)
+        self.screen.blit(rendered, (input_rect.x + 16, input_rect.centery - rendered.get_height() // 2))
+        self._button(pygame.Rect(panel.x + 55, panel.y + 220, 250, 50), "ENTER THE STABLE", self._start_new_game)
+        self._button(pygame.Rect(panel.right - 255, panel.y + 220, 200, 50), "BACK", lambda: self._open_page("menu"))
+
+    def _start_new_game(self) -> None:
+        name = self.input_value.strip() or "Marcus Varro"
+        self.game = GameState.new(name)
+        self.current_save = None
+        self.page = "game"
+        self.view = "room"
+        self.input_active = False
+        self._set_story(WorldNarrator.opening(self.game), WorldNarrator.room(self.game, self.game.rooms["stable"]))
+        app_logger().info("UI began new career player=%s", name)
+
+    def _draw_save_browser(self) -> None:
+        summaries = self.library.summaries()
+        if self.page == "plus":
+            summaries = [summary for summary in summaries if summary.eligible_for_new_game_plus]
+        title = {"load": "LOAD GAME", "plus": "NEW GAME +", "manage": "SAVE FILES"}[self.page]
+        subtitle = {
+            "load": "Select a career ledger to reopen.",
+            "plus": "A retired champion returns young; the stable will not be merciful.",
+            "manage": "Rename, duplicate, or remove career ledgers."
+        }[self.page]
+        self._draw_header(title, subtitle)
+        width, height = self.screen.get_size()
+        panel = pygame.Rect(max(100, width // 2 - 500), 150, min(1000, width - 200), height - 205)
+        self._panel(panel, True)
+        visible_count = max(3, min(7, (panel.h - 120) // 62))
+        max_offset = max(0, len(summaries) - visible_count)
+        self.list_offset = min(self.list_offset, max_offset)
+        y = panel.y + 25
+        for summary in summaries[self.list_offset:self.list_offset + visible_count]:
+            selected = self.selected_save == summary.path
+            card = pygame.Rect(panel.x + 30, y, panel.w - 60, 52)
+            fill = (226, 194, 128) if selected else (205, 180, 134)
+            if card.collidepoint(pygame.mouse.get_pos()):
+                fill = (233, 205, 150)
+            pygame.draw.rect(self.screen, fill, card, border_radius=4)
+            pygame.draw.rect(self.screen, self.RED if selected else self.MUTED_INK, card, 2, border_radius=4)
+            name = self.font_subheading.render(summary.gladiator_name, True, self.INK)
+            status = "RETIRED" if summary.retired else "DEAD" if not summary.alive else "ACTIVE"
+            details = self.font_small.render(
+                f"Record {summary.record}     Age {summary.age}     Level {summary.level}     {status}",
+                True,
+                self.MUTED_INK
+            )
+            self.screen.blit(name, (card.x + 15, card.y + 4))
+            self.screen.blit(details, (card.x + 280, card.y + 17))
+            self.buttons.append(ClickTarget(card, lambda path=summary.path: self._select_save(path)))
+            y += 62
+        if not summaries:
+            message = self.font_subheading.render("No eligible career ledgers were found.", True, self.MUTED_INK)
+            self.screen.blit(message, message.get_rect(center=panel.center))
+
+        bottom = panel.bottom - 68
+        if self.page == "load":
+            self._button(pygame.Rect(panel.x + 30, bottom, 210, 44), "LOAD SELECTED", self._load_selected, self.selected_save is not None)
+        elif self.page == "plus":
+            self._button(pygame.Rect(panel.x + 30, bottom, 240, 44), "BEGIN NEW GAME +", self._start_new_game_plus, self.selected_save is not None)
+        else:
+            self._draw_file_actions(panel, bottom)
+        self._button(pygame.Rect(panel.right - 175, bottom, 145, 44), "BACK", lambda: self._open_page("menu"))
+        if self.confirm_delete is not None:
+            self._draw_delete_confirmation()
+
+    def _select_save(self, path: Path) -> None:
+        self.selected_save = path
+        self.input_value = path.stem
+        self.input_active = False
+
+    def _draw_file_actions(self, panel, y: int) -> None:
+        enabled = self.selected_save is not None
+        self._button(pygame.Rect(panel.x + 25, y, 115, 44), "LOAD", self._load_selected, enabled)
+        self._button(pygame.Rect(panel.x + 150, y, 125, 44), "DUPLICATE", self._duplicate_selected, enabled)
+        self._button(pygame.Rect(panel.x + 285, y, 110, 44), "RENAME", self._begin_rename, enabled)
+        self._button(pygame.Rect(panel.x + 405, y, 105, 44), "DELETE", self._request_delete, enabled, danger=True)
+        if self.input_active:
+            input_rect = pygame.Rect(panel.x + 525, y, 235, 44)
+            pygame.draw.rect(self.screen, (250, 237, 204), input_rect, border_radius=4)
+            pygame.draw.rect(self.screen, self.RED, input_rect, 2, border_radius=4)
+            rendered = self.font_small.render(self.input_value, True, self.INK)
+            self.screen.blit(rendered, (input_rect.x + 10, input_rect.centery - rendered.get_height() // 2))
+            self._button(pygame.Rect(panel.x + 770, y, 95, 44), "APPLY", self._apply_rename)
+
+    def _begin_rename(self) -> None:
+        if self.selected_save:
+            self.input_value = self.selected_save.stem
+            self.input_active = True
+
+    def _apply_rename(self) -> None:
+        if not self.selected_save:
+            return
+        previous = self.selected_save.resolve()
+        self.selected_save = self.library.rename(self.selected_save, self.input_value)
+        if self.current_save and self.current_save.resolve() == previous:
+            self.current_save = self.selected_save
+        self.input_active = False
+        self._flash("Save renamed.")
+
+    def _duplicate_selected(self) -> None:
+        if self.selected_save:
+            self.selected_save = self.library.duplicate(self.selected_save)
+            self._flash("Save duplicated.")
+
+    def _request_delete(self) -> None:
+        self.confirm_delete = self.selected_save
+
+    def _draw_delete_confirmation(self) -> None:
+        width, height = self.screen.get_size()
+        shade = pygame.Surface((width, height), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 160))
+        self.screen.blit(shade, (0, 0))
+        box = pygame.Rect(width // 2 - 260, height // 2 - 110, 520, 220)
+        self._panel(box, True)
+        warning = self.font_subheading.render("Burn this career ledger permanently?", True, self.INK)
+        self.screen.blit(warning, warning.get_rect(center=(box.centerx, box.y + 65)))
+        self._button(pygame.Rect(box.x + 55, box.bottom - 75, 170, 44), "DELETE", self._confirm_delete, danger=True)
+        self._button(pygame.Rect(box.right - 225, box.bottom - 75, 170, 44), "CANCEL", self._cancel_delete)
+
+    def _confirm_delete(self) -> None:
+        if self.confirm_delete:
+            deleting = self.confirm_delete.resolve()
+            self.library.delete(deleting)
+            if self.current_save and self.current_save.resolve() == deleting:
+                self.current_save = None
+            self.selected_save = None
+        self.confirm_delete = None
+        self._flash("Save deleted.")
+
+    def _cancel_delete(self) -> None:
+        self.confirm_delete = None
+
+    def _load_selected(self) -> None:
+        if not self.selected_save:
+            return
+        self.game = load_game(self.selected_save)
+        self.current_save = self.selected_save
+        self.page = "game"
+        self.view = "room"
+        location = self.game.locations.location_of(self.game.player)
+        if location is None:
+            self._set_story(
+                WorldNarrator.opening(self.game, True),
+                "This career has ended. Its record remains available from the main menu."
+            )
+        else:
+            self._set_story(WorldNarrator.opening(self.game, True), WorldNarrator.room(self.game, location))
+
+    def _start_new_game_plus(self) -> None:
+        if not self.selected_save:
+            return
+        retired = load_game(self.selected_save)
+        self.game = GameState.new_game_plus(retired)
+        self.current_save = self.library.path_for(f"{self.game.player.name}_NG_plus")
+        save_game(self.game, self.current_save)
+        self.page = "game"
+        self.view = "room"
+        self._set_story(
+            f"{self.game.player.name} returns to the arena with an old champion's instincts in a young body. "
+            "No one in this stable is a novice, and several are already stronger.",
+            WorldNarrator.room(self.game, self.game.rooms["stable"])
+        )
+
+    def _draw_settings(self) -> None:
+        width = self.screen.get_width()
+        self._draw_header("SETTINGS", "Presentation changes; the arena rules remain the same.")
+        panel = pygame.Rect(width // 2 - 360, 170, 720, 440)
+        self._panel(panel, True)
+        rows = (
+            ("DISPLAY", "FULLSCREEN" if self.settings.fullscreen else "WINDOWED", self._toggle_fullscreen),
+            ("TEXT SIZE", f"{int(self.settings.text_scale * 100)}%", self._cycle_text_scale),
+            ("TEXT REVEAL", "STYLED" if self.settings.typewriter_text else "IMMEDIATE", self._toggle_typewriter),
+            ("DEBUG LOGS", "ENABLED" if self.settings.debug_logging else "DISABLED", self._toggle_logging)
+        )
+        y = panel.y + 55
+        for label, value, action in rows:
+            rendered = self.font_subheading.render(label, True, self.INK)
+            self.screen.blit(rendered, (panel.x + 70, y + 10))
+            self._button(pygame.Rect(panel.right - 300, y, 220, 46), value, action)
+            y += 72
+        self._button(pygame.Rect(panel.centerx - 100, panel.bottom - 70, 200, 44), "BACK", self._save_settings)
+
+    def _toggle_fullscreen(self) -> None:
+        self.settings.fullscreen = not self.settings.fullscreen
+        self.screen = self._create_display()
+        self._make_background()
+
+    def _cycle_text_scale(self) -> None:
+        choices = (0.8, 1.0, 1.15, 1.35)
+        closest = min(range(len(choices)), key=lambda index: abs(choices[index] - self.settings.text_scale))
+        self.settings.text_scale = choices[(closest + 1) % len(choices)]
+        self._make_fonts()
+
+    def _toggle_typewriter(self) -> None:
+        self.settings.typewriter_text = not self.settings.typewriter_text
+
+    def _toggle_logging(self) -> None:
+        self.settings.debug_logging = not self.settings.debug_logging
+        configure_logging(self.settings.debug_logging)
+
+    def _save_settings(self) -> None:
+        self.settings.save(self.settings_path)
+        self._open_page("menu")
+
+    def _draw_game(self) -> None:
+        if self.game is None:
+            self.page = "menu"
+            return
+        self._draw_game_frame(register_actions=self.view == "room")
+        if self.view != "room":
+            self._draw_game_overlay()
+
+    def _draw_game_frame(self, register_actions: bool = True) -> None:
+        assert self.game is not None
+        width, height = self.screen.get_size()
+        location = self.game.locations.location_of(self.game.player)
+        location_name = location.name if location else "Career Archive"
+        heading = self.font_heading.render(location_name.upper(), True, self.PALE_GOLD)
+        self.screen.blit(heading, (90, 28))
+        date = self.font_small.render(
+            f"Year {TimeKeeping.year()} · {TimeKeeping.season()} · Turn {TimeKeeping.turn()}",
+            True,
+            (193, 174, 146)
+        )
+        self.screen.blit(date, (90, 64))
+        sidebar = pygame.Rect(width - 350, 95, 290, height - 145)
+        people_sidebar = pygame.Rect(sidebar.x - 220, 95, 200, height - 145)
+        story_rect = pygame.Rect(65, 95, people_sidebar.x - 85, height - 145)
+        self._panel(story_rect, True)
+        self._draw_story(story_rect.inflate(-38, -34), register_actions)
+        self._panel(people_sidebar)
+        self._draw_room_people(people_sidebar, register_actions)
+        self._panel(sidebar)
+        self._draw_player_status(sidebar)
+        if register_actions:
+            self._draw_world_actions(sidebar)
+
+    def _nearby_gladiators(self) -> list[Human]:
+        """Return active NPC gladiators sharing the player's current room."""
+        assert self.game is not None
+        location = self.game.locations.location_of(self.game.player)
+        if location is None:
+            return []
+        return [
+            occupant for occupant in location.occupants
+            if isinstance(occupant, Human)
+            and occupant is not self.game.player
+            and occupant in self.game.opponents
+        ]
+
+    def _draw_room_people(self, sidebar, interactive: bool) -> None:
+        """Keep nearby gladiators visible and directly available from the room screen."""
+        self.room_people_rect = sidebar if interactive else None
+        heading = self.font_small.render("HERE WITH YOU", True, self.INK)
+        self.screen.blit(heading, (sidebar.x + 16, sidebar.y + 18))
+        pygame.draw.line(
+            self.screen,
+            (135, 99, 57),
+            (sidebar.x + 15, sidebar.y + 48),
+            (sidebar.right - 15, sidebar.y + 48),
+            1
+        )
+        fighters = self._nearby_gladiators()
+        if not fighters:
+            self._draw_wrapped(
+                "No other gladiators are present.",
+                pygame.Rect(sidebar.x + 16, sidebar.y + 68, sidebar.w - 32, 80),
+                self.font_small,
+                self.MUTED_INK
+            )
+            return
+
+        row_height = 38
+        visible_count = max(1, (sidebar.h - 105) // row_height)
+        self.room_people_offset = min(
+            self.room_people_offset,
+            max(0, len(fighters) - visible_count)
+        )
+        y = sidebar.y + 62
+        for fighter in fighters[self.room_people_offset:self.room_people_offset + visible_count]:
+            row = pygame.Rect(sidebar.x + 12, y, sidebar.w - 24, 31)
+            if interactive:
+                self._button(
+                    row,
+                    fighter.name,
+                    lambda value=fighter, anchor=row: self._open_fighter_context(value, anchor)
+                )
+            else:
+                rendered = self._render_button_label(fighter.name, self.MUTED_INK, row.w)
+                self.screen.blit(rendered, rendered.get_rect(midleft=(row.x + 4, row.centery)))
+            y += row_height
+
+        remaining = len(fighters) - self.room_people_offset - visible_count
+        if remaining > 0:
+            more = self.font_small.render(f"Mouse wheel · {remaining} more", True, self.MUTED_INK)
+            self.screen.blit(more, (sidebar.x + 16, sidebar.bottom - 29))
+
+    def _draw_player_status(self, sidebar) -> None:
+        assert self.game is not None
+        player = self.game.player
+        name = self.font_subheading.render(player.name, True, self.INK)
+        self.screen.blit(name, (sidebar.x + 22, sidebar.y + 20))
+        health_ratio = player.current_health / max(player.max_health, 1)
+        bar = pygame.Rect(sidebar.x + 22, sidebar.y + 58, sidebar.w - 44, 18)
+        pygame.draw.rect(self.screen, (86, 55, 42), bar, border_radius=4)
+        fill = bar.copy()
+        fill.w = int(bar.w * health_ratio)
+        pygame.draw.rect(self.screen, self.GREEN if health_ratio > .4 else self.RED, fill, border_radius=4)
+        hp = self.font_small.render(f"Health {player.current_health}/{player.max_health}", True, self.INK)
+        self.screen.blit(hp, (bar.x, bar.bottom + 5))
+        facts = (
+            f"Level {player.progression.level}   Age {player.age}",
+            f"Record {player.wins}-{player.losses}   Kills {player.kills}",
+            f"Streak {player.win_streak}   Purse {player.streak_purse}",
+            f"Coins {player.inventory.money}   Points {player.progression.bonus_points}",
+            f"Weapon: {player.inventory.main_weapon.name}"
+        )
+        y = sidebar.y + 108
+        for fact in facts:
+            line = self.font_small.render(fact, True, self.INK)
+            self.screen.blit(line, (sidebar.x + 22, y))
+            y += 21
+        pygame.draw.line(self.screen, (135, 99, 57), (sidebar.x + 20, y + 3), (sidebar.right - 20, y + 3), 1)
+
+    def _draw_world_actions(self, sidebar) -> None:
+        assert self.game is not None
+        game = self.game
+        location = game.locations.location_of(game.player)
+        if location is None or game.finished:
+            self._button(pygame.Rect(sidebar.x + 25, sidebar.bottom - 58, sidebar.w - 50, 40), "MAIN MENU", self._return_to_menu)
+            return
+        actions: list[tuple[str, Callable[[], None], bool]] = []
+        for direction in Direction:
+            destination = location.get_exit(direction)
+            if destination is not None and destination is not game.rooms["sands"]:
+                label = f"{direction.name.title()} · {destination.name}"
+                actions.append((label, lambda value=direction: self._move(value), True))
+        actions.extend(self._special_room_actions())
+        actions.extend((
+            ("LOOK AROUND", self._look_around, True),
+            ("ROSTER", lambda: self._open_view("roster"), True),
+            ("INVENTORY", lambda: self._open_view("inventory"), True),
+            ("STATS", lambda: self._open_view("stats"), True),
+            ("MORE ACTIONS", lambda: self._open_view("more"), True),
+            ("MAIN MENU", self._return_to_menu, True)
+        ))
+        start_y = sidebar.y + 224
+        button_h = 31
+        gap = 6
+        available = sidebar.bottom - start_y - 18
+        if len(actions) * (button_h + gap) > available:
+            button_h = max(25, available // max(len(actions), 1) - 4)
+            gap = 4
+        y = start_y
+        for label, action, enabled in actions:
+            if y + button_h > sidebar.bottom - 12:
+                break
+            self._button(pygame.Rect(sidebar.x + 21, y, sidebar.w - 42, button_h), label, action, enabled)
+            y += button_h + gap
+
+    def _special_room_actions(self) -> list[tuple[str, Callable[[], None], bool]]:
+        """Return actions supplied by the room instead of the general interface."""
+        assert self.game is not None
+        game = self.game
+        location = game.locations.location_of(game.player)
+        actions: list[tuple[str, Callable[[], None], bool]] = []
+        if location in (game.rooms["stable"], game.rooms["infirmary"]):
+            actions.append(("REST", self._rest, True))
+        if location is game.rooms["training"]:
+            actions.append(("TRAIN", self._train, True))
+        if location is game.rooms["market"]:
+            actions.append(("MARKET", lambda: self._open_view("market"), True))
+        if location in (game.rooms["arena_gate"], game.rooms["gallery"]):
+            actions.append(("WATCH BOUT", self._watch, game.active_bout is not None))
+        if location is game.rooms["arena_gate"]:
+            called = bool(game.bout_queue and game.bout_queue[0].called and game.player in (
+                game.bout_queue[0].first, game.bout_queue[0].second
+            ))
+            actions.append(("ENTER CALLED BOUT", self._begin_combat, called))
+            actions.append(("SCHEDULE", lambda: self._open_view("schedule"), True))
+        if game.pending_player_challenges:
+            actions.append(("ANSWER CHALLENGE", lambda: self._open_view("challenges"), True))
+        return actions
+
+    def _open_view(self, view: str) -> None:
+        self.view = view
+        self.selected_fighter = None
+        self.context_anchor = None
+        self.selected_index = 0
+        self.list_offset = 0
+
+    def _draw_game_overlay(self) -> None:
+        if self.view == "fighter_context":
+            self._draw_fighter_context_menu()
+            return
+        width, height = self.screen.get_size()
+        shade = pygame.Surface((width, height), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 155))
+        self.screen.blit(shade, (0, 0))
+        box = pygame.Rect(width // 2 - 430, 105, 860, height - 160)
+        self._panel(box, True)
+        handlers = {
+            "roster": self._draw_roster,
+            "inventory": self._draw_inventory,
+            "stats": self._draw_stats,
+            "market": self._draw_market,
+            "schedule": self._draw_schedule,
+            "challenges": self._draw_challenges,
+            "log": self._draw_world_log,
+            "career": self._draw_career,
+            "more": self._draw_more_actions,
+            "help": self._draw_help,
+            "equipment": self._draw_equipment,
+            "archive": self._draw_archive,
+            "fighter_stats": self._draw_fighter_stats,
+            "history": self._draw_history
+        }
+        handlers.get(self.view, self._draw_roster)(box)
+        self._button(pygame.Rect(box.right - 140, box.y + 20, 105, 38), "CLOSE", lambda: self._open_view("room"))
+
+    def _open_fighter_context(self, fighter: Human, anchor=None) -> None:
+        """Open the complete nearby-fighter action menu without advancing time."""
+        self.selected_fighter = fighter
+        self.context_anchor = anchor.copy() if hasattr(anchor, "copy") else anchor
+        self.view = "fighter_context"
+
+    def _draw_fighter_context_menu(self) -> None:
+        assert self.game is not None and self.selected_fighter is not None
+        fighter = self.selected_fighter
+        width, height = self.screen.get_size()
+        special_actions = self._special_room_actions()
+        menu_width = 350
+        menu_height = min(height - 130, 300 + len(special_actions) * 43)
+        anchor = self.context_anchor
+        preferred_x = anchor.right + 8 if anchor is not None else width // 2 - menu_width // 2
+        preferred_y = anchor.y if anchor is not None else 135
+        x = max(25, min(preferred_x, width - menu_width - 25))
+        y = max(105, min(preferred_y, height - menu_height - 25))
+        box = pygame.Rect(x, y, menu_width, menu_height)
+        self._panel(box, True)
+
+        name = self._render_button_label(fighter.name, self.INK, box.w - 90)
+        self.screen.blit(name, (box.x + 22, box.y + 18))
+        summary = self.font_small.render(
+            f"Level {fighter.progression.level} · Health {fighter.current_health}/{fighter.max_health}",
+            True,
+            self.MUTED_INK
+        )
+        self.screen.blit(summary, (box.x + 22, box.y + 50))
+        self._button(
+            pygame.Rect(box.right - 50, box.y + 15, 30, 30),
+            "×",
+            lambda: self._open_view("room")
+        )
+
+        same_room = (
+            self.game.locations.location_of(fighter)
+            is self.game.locations.location_of(self.game.player)
+        )
+        player_location = self.game.locations.location_of(self.game.player)
+        can_challenge = same_room and player_location in (
+            self.game.rooms["stable"],
+            self.game.rooms["arena_gate"]
+        )
+        actions = (
+            ("LOOK", self._look_selected, same_room),
+            ("TALK", self._talk_selected, same_room),
+            ("STATS / INSPECT", self._open_selected_stats, True),
+            ("HISTORY", self._open_selected_history, True),
+            ("CHALLENGE", self._challenge_selected, can_challenge)
+        )
+        action_y = box.y + 84
+        for index, (label, action, enabled) in enumerate(actions):
+            column = index % 2
+            row = index // 2
+            self._button(
+                pygame.Rect(box.x + 20 + column * 158, action_y + row * 43, 148, 35),
+                label,
+                action,
+                enabled
+            )
+
+        room_y = action_y + 137
+        if special_actions:
+            heading = self.font_small.render("ROOM ACTIONS", True, self.MUTED_INK)
+            self.screen.blit(heading, (box.x + 22, room_y))
+            room_y += 28
+            for label, action, enabled in special_actions:
+                self._button(
+                    pygame.Rect(box.x + 22, room_y, box.w - 44, 35),
+                    label,
+                    lambda chosen=action: self._run_context_action(chosen),
+                    enabled
+                )
+                room_y += 43
+
+    def _run_context_action(self, action: Callable[[], None]) -> None:
+        """Close a fighter menu before performing an action supplied by the room."""
+        self.view = "room"
+        self.context_anchor = None
+        action()
+
+    def _overlay_title(self, box, title: str, subtitle: str = "") -> int:
+        rendered = self.font_heading.render(title, True, self.INK)
+        self.screen.blit(rendered, (box.x + 35, box.y + 23))
+        if subtitle:
+            sub = self.font_small.render(subtitle, True, self.MUTED_INK)
+            self.screen.blit(sub, (box.x + 35, box.y + 60))
+            return box.y + 95
+        return box.y + 75
+
+    def _draw_more_actions(self, box) -> None:
+        y = self._overlay_title(
+            box,
+            "MORE ACTIONS",
+            "Record keeping and equipment management do not advance the world."
+        )
+        actions = (
+            ("LOOK AROUND", self._look_around, False),
+            ("EQUIPMENT", lambda: self._open_view("equipment"), False),
+            ("WORLD LOG", lambda: self._open_view("log"), False),
+            ("GLADIATOR ARCHIVE", lambda: self._open_view("archive"), False),
+            ("CAREER", lambda: self._open_view("career"), False),
+            ("HELP", lambda: self._open_view("help"), False),
+            ("SAVE GAME", self._save_current, False),
+            ("MAIN MENU", self._return_to_menu, False),
+            ("QUIT TO DESKTOP", self._quit, True)
+        )
+        for index, (label, action, danger) in enumerate(actions):
+            column = index % 2
+            row = index // 2
+            rect = pygame.Rect(box.x + 65 + column * 380, y + row * 64, 350, 46)
+            self._button(rect, label, action, danger=danger)
+
+    def _draw_help(self, box) -> None:
+        y = self._overlay_title(box, "HELP", "Every terminal action has a graphical equivalent.")
+        columns = (
+            (
+                "WORLD",
+                "Move — directional room buttons\n"
+                "Look — LOOK AROUND or click a highlighted nearby name\n"
+                "Talk — click a name in prose or Here With You\n"
+                "Train / Rest — room-specific buttons\n"
+                "Market / Buy / Sell — Market and Footchest"
+            ),
+            (
+                "GLADIATORS",
+                "Roster — active careers and locations\n"
+                "Stats — your Stats screen or STATS on a fighter\n"
+                "Inspect — Gladiator Archive\n"
+                "History — HISTORY on any roster/archive entry\n"
+                "Challenge — select a fighter in Roster"
+            ),
+            (
+                "ARENA",
+                "Accept / Decline — Answer Challenge\n"
+                "Schedule — Arena Gate schedule\n"
+                "Watch — Arena Gate or Gallery\n"
+                "Fight — Enter Called Bout\n"
+                "Attack / Defend / Recover / Yield — combat buttons"
+            ),
+            (
+                "RECORDS & GEAR",
+                "Inventory / Equip / Sell — Footchest\n"
+                "Equipment / Unequip — Equipment screen\n"
+                "Spend — Stats screen\n"
+                "Log matches/deaths — World Log filters\n"
+                "Save / Retire / Quit — More Actions and Career"
+            )
+        )
+        for index, (heading, body) in enumerate(columns):
+            column = index % 2
+            row = index // 2
+            rect = pygame.Rect(box.x + 55 + column * 400, y + row * 190, 355, 165)
+            rendered = self.font_subheading.render(heading, True, self.RED)
+            self.screen.blit(rendered, (rect.x, rect.y))
+            self._draw_wrapped(body, pygame.Rect(rect.x, rect.y + 35, rect.w, rect.h - 35), self.font_small, self.INK)
+
+    def _look_around(self) -> None:
+        assert self.game is not None
+        location = self.game.locations.location_of(self.game.player)
+        if location is None:
+            raise RuntimeError("This career no longer has a place in the active world.")
+        self._set_story(WorldNarrator.room(self.game, location))
+        self.view = "room"
+
+    def _draw_roster(self, box) -> None:
+        assert self.game is not None
+        y = self._overlay_title(box, "ACTIVE ROSTER", "Temperament is read in conduct, never printed in a ledger.")
+        fighters = self.game.opponents
+        visible_count = max(1, min(8, (box.h - 190) // 46))
+        self.list_offset = min(self.list_offset, max(0, len(fighters) - visible_count))
+        for fighter in fighters[self.list_offset:self.list_offset + visible_count]:
+            row = pygame.Rect(box.x + 35, y, 340, 40)
+            selected = fighter is self.selected_fighter
+            self._button(
+                row,
+                f"{fighter.name} · Lv {fighter.progression.level} · {fighter.streak_purse}c purse",
+                lambda value=fighter: self._select_fighter(value),
+                selected=selected
+            )
+            y += 46
+        if len(fighters) > visible_count:
+            hint = self.font_small.render("Mouse wheel for more fighters", True, self.MUTED_INK)
+            self.screen.blit(hint, (box.x + 35, box.bottom - 35))
+        if self.selected_fighter is not None:
+            fighter = self.selected_fighter
+            location = self.game.locations.location_of(fighter)
+            scheduled = self.game.scheduled_position(fighter)
+            summary = (
+                f"{fighter.name}\n\n"
+                f"Level {fighter.progression.level}; health {fighter.current_health}/{fighter.max_health}.\n"
+                f"Record {fighter.wins}-{fighter.losses}, {fighter.kills} kills. "
+                f"Streak {fighter.win_streak}; posted purse {fighter.streak_purse} coins.\n"
+                f"Location: {location.name if location else 'not in the active complex'}."
+            )
+            if scheduled is not None:
+                summary += f" Scheduled bout: position {scheduled}."
+            text_rect = pygame.Rect(box.x + 405, box.y + 105, box.w - 445, box.h - 245)
+            self._draw_wrapped(summary, text_rect, self.font_body, self.INK)
+            same_room = self.game.locations.location_of(fighter) is self.game.locations.location_of(self.game.player)
+            player_location = self.game.locations.location_of(self.game.player)
+            can_challenge = (
+                player_location is self.game.rooms["arena_gate"]
+                or player_location is self.game.rooms["stable"] and same_room
+            )
+            self._button(pygame.Rect(box.x + 405, box.bottom - 120, 105, 40), "LOOK", self._look_selected, same_room)
+            self._button(pygame.Rect(box.x + 520, box.bottom - 120, 105, 40), "TALK", self._talk_selected, same_room)
+            self._button(pygame.Rect(box.x + 635, box.bottom - 120, 130, 40), "STATS", self._open_selected_stats)
+            self._button(pygame.Rect(box.x + 405, box.bottom - 70, 145, 40), "HISTORY", self._open_selected_history)
+            self._button(pygame.Rect(box.x + 560, box.bottom - 70, 205, 40), "CHALLENGE", self._challenge_selected, can_challenge)
+
+    def _select_fighter(self, fighter) -> None:
+        self.selected_fighter = fighter
+
+    def _look_selected(self) -> None:
+        assert self.game is not None and self.selected_fighter is not None
+        if self.game.locations.location_of(self.selected_fighter) is not self.game.locations.location_of(self.game.player):
+            raise RuntimeError(f"You do not see {self.selected_fighter.name} here.")
+        self._append_story(WorldNarrator.fighter(self.game.player, self.selected_fighter))
+        self.view = "room"
+
+    def _open_selected_stats(self) -> None:
+        if self.selected_fighter is None:
+            return
+        self.view = "fighter_stats"
+        self.list_offset = 0
+
+    def _open_selected_history(self) -> None:
+        if self.selected_fighter is None:
+            return
+        self.history_fighter = self.selected_fighter
+        self.view = "history"
+        self.list_offset = 0
+
+    def _talk_selected(self) -> None:
+        assert self.game is not None and self.selected_fighter is not None
+        if self.game.locations.location_of(self.selected_fighter) is not self.game.locations.location_of(self.game.player):
+            raise RuntimeError(f"{self.selected_fighter.name} is not here.")
+        self._append_story(*WorldNarrator.conversation(self.game, self.selected_fighter))
+        self.view = "room"
+
+    def _challenge_selected(self) -> None:
+        assert self.game is not None and self.selected_fighter is not None
+        game = self.game
+        opponent = self.selected_fighter
+        origin = game.locations.location_of(game.player)
+        if origin not in (game.rooms["stable"], game.rooms["arena_gate"]):
+            raise RuntimeError("Challenges are issued in the Stable or through the Arena Gate clerk.")
+        if origin is game.rooms["stable"] and game.locations.location_of(opponent) is not origin:
+            raise RuntimeError(f"{opponent.name} is not in the Stable.")
+        if game.scheduled_position(game.player) is not None:
+            raise RuntimeError("You already have a bout on the schedule.")
+        if game.scheduled_position(opponent) is not None:
+            raise RuntimeError(f"{opponent.name} is already committed to another bout.")
+        decision = game.consider_challenge(game.player, opponent)
+        self._append_story(WorldNarrator.challenge(game, opponent, decision, origin))
+        if decision.accepted:
+            position = game.schedule_bout(game.player, opponent)
+            self._append_story(WorldNarrator.challenge_scheduled(opponent, position))
+        self.view = "room"
+
+    def _draw_archive(self, box) -> None:
+        assert self.game is not None
+        y = self._overlay_title(box, "GLADIATOR ARCHIVE", "Active, retired, and dead careers remain in the ledger.")
+        fighters = self.game.gladiators
+        visible_count = max(1, min(8, (box.h - 190) // 46))
+        self.list_offset = min(self.list_offset, max(0, len(fighters) - visible_count))
+        for fighter in fighters[self.list_offset:self.list_offset + visible_count]:
+            status = "retired" if fighter.retired else "dead" if not fighter.alive else "active"
+            self._button(
+                pygame.Rect(box.x + 35, y, 355, 40),
+                f"{fighter.name} · {status}",
+                lambda value=fighter: self._select_fighter(value),
+                selected=fighter is self.selected_fighter
+            )
+            y += 46
+        if len(fighters) > visible_count:
+            hint = self.font_small.render("Mouse wheel for more careers", True, self.MUTED_INK)
+            self.screen.blit(hint, (box.x + 35, box.bottom - 35))
+        if self.selected_fighter is None:
+            return
+        fighter = self.selected_fighter
+        preview = "\n".join(self._fighter_sheet_lines(fighter)[:7])
+        self._draw_wrapped(
+            preview,
+            pygame.Rect(box.x + 420, box.y + 105, box.w - 460, box.h - 230),
+            self.font_small,
+            self.INK
+        )
+        self._button(pygame.Rect(box.x + 420, box.bottom - 120, 150, 40), "FULL INSPECT", self._open_selected_stats)
+        self._button(pygame.Rect(box.x + 580, box.bottom - 120, 150, 40), "HISTORY", self._open_selected_history)
+
+    def _draw_fighter_stats(self, box) -> None:
+        assert self.game is not None
+        fighter = self.selected_fighter or self.game.player
+        y = self._overlay_title(box, "GLADIATOR INSPECTION", fighter.name)
+        self._draw_wrapped(
+            "\n".join(self._fighter_sheet_lines(fighter)),
+            pygame.Rect(box.x + 65, y, box.w - 130, box.h - 155),
+            self.font_body,
+            self.INK
+        )
+        self._button(pygame.Rect(box.right - 300, box.bottom - 70, 150, 40), "HISTORY", self._open_selected_history)
+
+    def _fighter_sheet_lines(self, fighter) -> list[str]:
+        assert self.game is not None
+        location = self.game.locations.location_of(fighter)
+        status = "retired" if fighter.retired else "dead" if not fighter.alive else "active"
+        armor = [item.name for item in fighter.inventory.armor.equipped]
+        return [
+            f"Status: {status}; archive eligible: {'yes' if fighter.archive_eligible else 'no'}",
+            f"Age {fighter.age}; {fighter.age_condition}; physical modifier {fighter.physical_age_modifier:+d}",
+            f"Level {fighter.progression.level}; experience {fighter.progression.current_experience}/{fighter.progression.next_level_requirement}",
+            f"Health {fighter.current_health}/{fighter.max_health}; location: {location.name if location else 'none'}",
+            f"Record {fighter.wins}-{fighter.losses}; {fighter.kills} kills; streak {fighter.win_streak}; purse {fighter.streak_purse} coins",
+            f"STR {fighter.stats.strength}   DEX {fighter.stats.dexterity}   AGI {fighter.stats.agility}   FOR {fighter.stats.fortitude}   LUCK {fighter.stats.luck}",
+            f"Main hand: {fighter.inventory.main_weapon.name}; off hand: {fighter.inventory.off_hand_weapon.name}",
+            f"Armor: {', '.join(armor) if armor else 'none'}",
+            f"Coins {fighter.inventory.money}; career earnings {fighter.career_earnings}; unspent points {fighter.progression.bonus_points}"
+        ]
+
+    def _draw_history(self, box) -> None:
+        assert self.game is not None
+        fighter = self.history_fighter or self.selected_fighter or self.game.player
+        y = self._overlay_title(box, f"HISTORY · {fighter.name}", "Newest recorded events first.")
+        events = list(reversed(self.game.events.history(fighter.name)))
+        self._draw_event_rows(box, y, events)
+
+    def _draw_inventory(self, box) -> None:
+        assert self.game is not None
+        player = self.game.player
+        y = self._overlay_title(box, "FOOTCHEST", f"{player.inventory.money} coins · Equipped: {player.inventory.main_weapon.name}")
+        items = list(player.inventory.inventory.values())
+        visible_count = max(1, min(8, (box.h - 190) // 46))
+        self.list_offset = min(self.list_offset, max(0, len(items) - visible_count))
+        for index in range(self.list_offset, min(len(items), self.list_offset + visible_count)):
+            item = items[index]
+            condition = f" · {item.current_durability}/{item.max_durability}" if hasattr(item, "current_durability") else ""
+            self._button(
+                pygame.Rect(box.x + 35, y, 370, 40),
+                f"{item.name}{condition}",
+                lambda value=index: self._select_index(value),
+                selected=index == self.selected_index
+            )
+            y += 46
+        if not items:
+            empty = self.font_subheading.render("Your footchest is empty.", True, self.MUTED_INK)
+            self.screen.blit(empty, (box.x + 35, y + 20))
+            return
+        self.selected_index = min(self.selected_index, len(items) - 1)
+        item = items[self.selected_index]
+        self._draw_item_detail(item, pygame.Rect(box.x + 440, box.y + 105, 350, 230))
+        if isinstance(item, Weapon):
+            self._button(pygame.Rect(box.x + 440, box.bottom - 120, 150, 40), "EQUIP MAIN", lambda: self._equip_selected(False))
+            self._button(pygame.Rect(box.x + 600, box.bottom - 120, 150, 40), "EQUIP OFF", lambda: self._equip_selected(True), not item.two_handed)
+        else:
+            self._button(
+                pygame.Rect(box.x + 440, box.bottom - 120, 310, 40),
+                "EQUIP ARMOR",
+                lambda: self._equip_selected(False),
+                isinstance(item, (Armor, Shield))
+            )
+        at_market = self.game.locations.location_of(player) is self.game.rooms["market"]
+        self._button(pygame.Rect(box.x + 440, box.bottom - 70, 150, 40), "SELL", self._sell_selected, at_market)
+        self._button(pygame.Rect(box.x + 600, box.bottom - 70, 150, 40), "EQUIPMENT", lambda: self._open_view("equipment"))
+
+    def _draw_equipment(self, box) -> None:
+        assert self.game is not None
+        player = self.game.player
+        inventory = player.inventory
+        y = self._overlay_title(box, "EQUIPMENT", "Remove any equipped item without advancing time.")
+        slots = [
+            ("Main hand", inventory.main_weapon, lambda: self._unequip_weapon_slot(WeaponSlot.MAIN_HAND), not isinstance(inventory.main_weapon, Fists)),
+            ("Off hand", inventory.off_hand_weapon, lambda: self._unequip_weapon_slot(WeaponSlot.OFF_HAND), not isinstance(inventory.off_hand_weapon, Fists)),
+            ("Head", inventory.armor.head_slot, lambda: self._unequip_armor_slot(Armor_Slot.HEAD), inventory.armor.head_slot is not None),
+            ("Shoulders", inventory.armor.shoulder_slot, lambda: self._unequip_armor_slot(Armor_Slot.SHOULDERS), inventory.armor.shoulder_slot is not None),
+            ("Chest", inventory.armor.chest_slot, lambda: self._unequip_armor_slot(Armor_Slot.CHEST), inventory.armor.chest_slot is not None),
+            ("Hands", inventory.armor.hands_slot, lambda: self._unequip_armor_slot(Armor_Slot.HANDS), inventory.armor.hands_slot is not None),
+            ("Legs", inventory.armor.legs_slot, lambda: self._unequip_armor_slot(Armor_Slot.LEGS), inventory.armor.legs_slot is not None),
+            ("Feet", inventory.armor.boots_slot, lambda: self._unequip_armor_slot(Armor_Slot.FEET), inventory.armor.boots_slot is not None),
+            ("Shield", inventory.armor.shield_slot, lambda: self._unequip_armor_slot(Armor_Slot.SHIELD), inventory.armor.shield_slot is not None)
+        ]
+        for label, item, action, enabled in slots:
+            item_name = item.name if item is not None and not isinstance(item, Fists) else "empty"
+            if enabled and hasattr(item, "current_durability"):
+                item_name += f" ({item.current_durability}/{item.max_durability})"
+            rendered = self.font_body.render(f"{label}: {item_name}", True, self.INK)
+            self.screen.blit(rendered, (box.x + 65, y + 8))
+            self._button(pygame.Rect(box.right - 220, y, 160, 38), "UNEQUIP", action, enabled)
+            y += 48
+
+    def _unequip_weapon_slot(self, slot: WeaponSlot) -> None:
+        assert self.game is not None
+        success = unequip_weapon(self.game.player, slot)
+        self._append_story(WorldNarrator.equipment_removed(self.game.player, success))
+
+    def _unequip_armor_slot(self, slot: Armor_Slot) -> None:
+        assert self.game is not None
+        success = unequip_armor(self.game.player, slot)
+        self._append_story(WorldNarrator.equipment_removed(self.game.player, success))
+
+    def _select_index(self, index: int) -> None:
+        self.selected_index = index
+
+    def _draw_item_detail(self, item, rect) -> None:
+        lines = [item.name, f"Value: {item.value} coins"]
+        if isinstance(item, Weapon):
+            lines.extend((f"Attack: {item.attack}", f"Damage: {item.damage}", "Two-handed" if item.two_handed else "One-handed"))
+        if hasattr(item, "current_durability"):
+            lines.append(f"Durability: {item.current_durability}/{item.max_durability}")
+        self._draw_wrapped("\n".join(lines), rect, self.font_body, self.INK)
+
+    def _equip_selected(self, off_hand: bool) -> None:
+        assert self.game is not None
+        items = list(self.game.player.inventory.inventory.values())
+        if not items:
+            return
+        item = items[min(self.selected_index, len(items) - 1)]
+        success = equip_item(self.game.player, item, off_hand)
+        self._append_story(WorldNarrator.equipment_change(self.game.player, item, success))
+        self.view = "room"
+
+    def _sell_selected(self) -> None:
+        assert self.game is not None
+        items = list(self.game.player.inventory.inventory.values())
+        if not items:
+            return
+        item = items[min(self.selected_index, len(items) - 1)]
+        if self.game.sell(item):
+            self._append_story(WorldNarrator.sale(self.game.player, item))
+        self.view = "room"
+
+    def _draw_stats(self, box) -> None:
+        assert self.game is not None
+        player = self.game.player
+        y = self._overlay_title(box, "ATTRIBUTES", f"{player.progression.bonus_points} points available")
+        stats = (
+            ("Strength", player.stats.strength, Stat_Enum.STRENGTH),
+            ("Dexterity", player.stats.dexterity, Stat_Enum.DEXTERITY),
+            ("Agility", player.stats.agility, Stat_Enum.AGILITY),
+            ("Fortitude", player.stats.fortitude, Stat_Enum.FORTITUDE),
+            ("Luck", player.stats.luck, Stat_Enum.LUCK)
+        )
+        for label, value, stat in stats:
+            rendered = self.font_subheading.render(f"{label}: {value}", True, self.INK)
+            self.screen.blit(rendered, (box.x + 80, y + 8))
+            self._button(
+                pygame.Rect(box.right - 350, y, 300, 42),
+                f"INCREASE {label.upper()}",
+                lambda chosen=stat, name=label.lower(): self._spend_stat(chosen, name),
+                player.progression.bonus_points > 0
+            )
+            y += 62
+        xp = self.font_body.render(
+            f"Experience {player.progression.current_experience}/{player.progression.next_level_requirement}",
+            True,
+            self.MUTED_INK
+        )
+        self.screen.blit(xp, (box.x + 80, y + 12))
+
+    def _spend_stat(self, stat: Stat_Enum, name: str) -> None:
+        assert self.game is not None
+        if self.game.player.spend_stat_point(stat):
+            self._append_story(WorldNarrator.stat_increase(self.game.player, name))
+        self.view = "room"
+
+    def _draw_market(self, box) -> None:
+        assert self.game is not None
+        y = self._overlay_title(box, "EQUIPMENT MARKET", f"Your purse: {self.game.player.inventory.money} coins")
+        catalog = self.game.catalog
+        visible_count = max(1, min(8, (box.h - 190) // 46))
+        self.list_offset = min(self.list_offset, max(0, len(catalog) - visible_count))
+        for index in range(self.list_offset, min(len(catalog), self.list_offset + visible_count)):
+            item = catalog[index]
+            self._button(
+                pygame.Rect(box.x + 35, y, 385, 40),
+                f"{item.name} · {item.value} coins",
+                lambda value=index: self._select_index(value),
+                selected=index == self.selected_index
+            )
+            y += 46
+        self.selected_index = min(self.selected_index, len(catalog) - 1)
+        item = catalog[self.selected_index]
+        self._draw_item_detail(item, pygame.Rect(box.x + 455, box.y + 110, 330, 230))
+        self._button(
+            pygame.Rect(box.x + 455, box.bottom - 80, 180, 42),
+            "BUY SELECTED",
+            self._buy_selected,
+            self.game.player.inventory.money >= item.value
+        )
+        self._button(pygame.Rect(box.x + 645, box.bottom - 80, 150, 42), "FOOTCHEST", lambda: self._open_view("inventory"))
+
+    def _buy_selected(self) -> None:
+        assert self.game is not None
+        item = self.game.catalog[self.selected_index]
+        if self.game.buy(self.selected_index):
+            purchased = next(
+                carried for carried in self.game.player.inventory.inventory.values()
+                if carried.name == item.name
+            )
+            self._append_story(WorldNarrator.purchase(self.game.player, purchased))
+        self.view = "room"
+
+    def _draw_schedule(self, box) -> None:
+        assert self.game is not None
+        y = self._overlay_title(box, "ARENA SCHEDULE")
+        if self.game.active_bout:
+            bout = self.game.active_bout
+            line = f"ON THE SANDS · {bout.first.name} against {bout.second.name} · Round {bout.engine.round_number}"
+            self.screen.blit(self.font_subheading.render(line, True, self.RED), (box.x + 45, y))
+            y += 55
+        if not self.game.bout_queue:
+            self.screen.blit(self.font_body.render("No later bouts are written on the tablet.", True, self.MUTED_INK), (box.x + 45, y))
+        visible_count = max(1, (box.bottom - y - 25) // 42)
+        self.list_offset = min(self.list_offset, max(0, len(self.game.bout_queue) - visible_count))
+        scheduled = list(enumerate(self.game.bout_queue, 1))
+        for position, bout in scheduled[self.list_offset:self.list_offset + visible_count]:
+            called = " · CALLED" if bout.called else ""
+            line = self.font_subheading.render(
+                f"{position}. {bout.first.name} against {bout.second.name}{called}", True, self.INK
+            )
+            self.screen.blit(line, (box.x + 45, y))
+            y += 42
+        if len(self.game.bout_queue) > visible_count:
+            hint = self.font_small.render("Mouse wheel for later bouts", True, self.MUTED_INK)
+            self.screen.blit(hint, (box.right - hint.get_width() - 45, box.bottom - 25))
+
+    def _draw_challenges(self, box) -> None:
+        assert self.game is not None
+        y = self._overlay_title(box, "CHALLENGES AWAITING YOUR ANSWER")
+        offers = self.game.pending_player_challenges
+        visible_count = max(1, (box.bottom - y - 25) // 58)
+        self.list_offset = min(self.list_offset, max(0, len(offers) - visible_count))
+        for challenger in offers[self.list_offset:self.list_offset + visible_count]:
+            name = self.font_subheading.render(challenger.name, True, self.INK)
+            self.screen.blit(name, (box.x + 45, y + 8))
+            self._button(pygame.Rect(box.x + 340, y, 125, 42), "ACCEPT", lambda value=challenger: self._answer_challenge(value, True))
+            self._button(pygame.Rect(box.x + 480, y, 125, 42), "DECLINE", lambda value=challenger: self._answer_challenge(value, False), danger=True)
+            y += 58
+
+    def _draw_world_log(self, box) -> None:
+        assert self.game is not None
+        y = self._overlay_title(box, "WORLD LEDGER", "The most recent events recorded by the arena clerks.")
+        filters = (("ALL", "all"), ("MATCHES", "matches"), ("DEATHS", "deaths"))
+        for index, (label, value) in enumerate(filters):
+            self._button(
+                pygame.Rect(box.x + 45 + index * 155, y, 140, 38),
+                label,
+                lambda chosen=value: self._set_log_filter(chosen),
+                selected=self.log_filter == value
+            )
+        y += 55
+        if self.log_filter == "matches":
+            events = self.game.events.recent(10, "match")
+        elif self.log_filter == "deaths":
+            events = [
+                event for event in self.game.events.events
+                if event.category == "death" or " by death " in event.message
+            ][-10:]
+        else:
+            events = self.game.events.recent(10)
+        if not events:
+            self.screen.blit(self.font_body.render("No events have been recorded.", True, self.MUTED_INK), (box.x + 45, y))
+            return
+        self._draw_event_rows(box, y, events)
+
+    def _set_log_filter(self, value: str) -> None:
+        self.log_filter = value
+        self.list_offset = 0
+
+    def _draw_event_rows(self, box, y: int, events) -> None:
+        visible_count = max(1, (box.bottom - y - 20) // 54)
+        self.list_offset = min(self.list_offset, max(0, len(events) - visible_count))
+        for event in events[self.list_offset:self.list_offset + visible_count]:
+            date = f"{event.year} {event.season}, turn {event.turn}"
+            rendered_date = self.font_small.render(date, True, self.RED)
+            self.screen.blit(rendered_date, (box.x + 45, y))
+            self._draw_wrapped(
+                event.message,
+                pygame.Rect(box.x + 190, y - 2, box.w - 235, 48),
+                self.font_small,
+                self.INK
+            )
+            y += 54
+        if len(events) > visible_count:
+            hint = self.font_small.render("Mouse wheel for more events", True, self.MUTED_INK)
+            self.screen.blit(hint, (box.right - hint.get_width() - 45, box.bottom - 25))
+
+    def _draw_career(self, box) -> None:
+        assert self.game is not None
+        player = self.game.player
+        cost = self.game.freedom_cost(player)
+        eligible = player.age >= 50 or player.inventory.money >= cost
+        method = "Retirement is yours by age." if player.age >= 50 else f"Freedom costs {cost} coins."
+        y = self._overlay_title(box, "CAREER", method)
+        facts = (
+            f"Age: {player.age} ({player.age_condition})",
+            f"Record: {player.wins} victories, {player.losses} defeats, {player.kills} kills",
+            f"Winning streak: {player.win_streak}; purse for defeating you: {player.streak_purse} coins",
+            f"Level: {player.progression.level}",
+            f"Career earnings: {player.career_earnings} coins",
+            f"Current purse: {player.inventory.money} coins",
+            f"Historical eligibility: {'intact' if player.archive_eligible else 'forfeited'}"
+        )
+        for fact in facts:
+            self.screen.blit(self.font_body.render(fact, True, self.INK), (box.x + 70, y))
+            y += 36
+        warning = (
+            "Retirement ends this active career and makes its save eligible for New Game+. "
+            "The world record remains intact."
+        )
+        self._draw_wrapped(warning, pygame.Rect(box.x + 70, y + 15, box.w - 140, 90), self.font_body, self.MUTED_INK)
+        label = "RETIRE" if player.age >= 50 else "PURCHASE FREEDOM"
+        self._button(
+            pygame.Rect(box.centerx - 145, box.bottom - 95, 290, 45),
+            label,
+            self._retire_player,
+            eligible,
+            danger=True
+        )
+
+    def _retire_player(self) -> None:
+        assert self.game is not None
+        if not self.game.retire_player():
+            raise RuntimeError(f"Freedom costs {self.game.freedom_cost(self.game.player)} coins.")
+        self._append_story(WorldNarrator.retirement(self.game.player))
+        self._save_current()
+        self.view = "room"
+
+    def _answer_challenge(self, challenger, accepted: bool) -> None:
+        assert self.game is not None
+        position = self.game.respond_to_challenge(challenger, accepted)
+        if position is None:
+            self._append_story(WorldNarrator.challenge_refusal(self.game.player, challenger))
+        else:
+            self._append_story(WorldNarrator.challenge_scheduled(challenger, position))
+        self.view = "room"
+
+    def _move(self, direction: Direction) -> None:
+        assert self.game is not None
+        location = self.game.move_player(direction)
+        self._set_story(WorldNarrator.room(self.game, location))
+        self._flush_activities()
+
+    def _train(self) -> None:
+        assert self.game is not None
+        levels = self.game.train()
+        self._append_story(WorldNarrator.player_training(self.game.player, levels))
+        self._flush_activities()
+
+    def _rest(self) -> None:
+        assert self.game is not None
+        infirmary = self.game.locations.location_of(self.game.player) is self.game.rooms["infirmary"]
+        recovered = self.game.rest()
+        self._append_story(WorldNarrator.player_rest(self.game.player, recovered, infirmary))
+        self._flush_activities()
+
+    def _watch(self) -> None:
+        assert self.game is not None
+        bout = self.game.active_bout_status()
+        if bout is None:
+            raise RuntimeError("The sacred sands are empty.")
+        self._append_story(WorldNarrator.watch_bout(self.game.player, bout))
+        self.game.watch_bout()
+        self._flush_activities()
+
+    def _flush_activities(self) -> None:
+        assert self.game is not None
+        activities = self.game.observed_activities()
+        if not activities:
+            return
+        lines = ["Around you, the world moves on:"]
+        for activity in activities:
+            lines.extend(WorldNarrator.activity(activity))
+        self._append_story(*lines)
+
+    def _begin_combat(self) -> None:
+        assert self.game is not None
+        self.session = PlayerBoutSession.from_called_bout(self.game)
+        self.page = "combat"
+        self.view = "room"
+        self.combat_done = False
+        self.defense_menu = False
+        self._set_story(WorldNarrator.combat_opening(self.game.player, self.session.opponent))
+
+    def _draw_combat(self) -> None:
+        if self.session is None:
+            self.page = "game"
+            return
+        width, height = self.screen.get_size()
+        player = self.session.player
+        opponent = self.session.opponent
+        self._draw_header("THE SACRED SANDS", f"{player.name} against {opponent.name}")
+        story_box = pygame.Rect(75, 145, width - 430, height - 195)
+        self._panel(story_box, True)
+        self._draw_story(story_box.inflate(-35, -30))
+        action_box = pygame.Rect(width - 330, 145, 265, height - 195)
+        self._panel(action_box)
+        self._draw_combatant_bar(action_box, player, 25, "YOU")
+        self._draw_combatant_bar(action_box, opponent, 125, opponent.name.upper())
+        if self.combat_done:
+            label = "CAREER RECORD" if self.game and self.game.finished else "RETURN TO GATE"
+            action = self._return_after_combat
+            self._button(pygame.Rect(action_box.x + 25, action_box.bottom - 75, action_box.w - 50, 46), label, action)
+            return
+        round_number = self.session.engine.round_number + 1
+        status = WorldNarrator.round_status(player, opponent, round_number)
+        self._draw_wrapped(status, pygame.Rect(action_box.x + 22, action_box.y + 220, action_box.w - 44, 125), self.font_small, self.INK)
+        y = action_box.y + 355
+        if self.defense_menu:
+            reactions = (
+                ("PARRY", DefenseReaction.PARRY),
+                ("DODGE", DefenseReaction.DODGE),
+                ("RIPOSTE", DefenseReaction.RIPOSTE),
+                ("COUNTER", DefenseReaction.COUNTER)
+            )
+            for label, reaction in reactions:
+                armed = not isinstance(player.inventory.main_weapon, Fists)
+                enabled = armed or reaction in (DefenseReaction.DODGE, DefenseReaction.COUNTER)
+                self._button(
+                    pygame.Rect(action_box.x + 25, y, action_box.w - 50, 38),
+                    label,
+                    lambda value=reaction: self._combat_choice(CombatChoice(CombatAction.DEFEND, value)),
+                    enabled
+                )
+                y += 45
+            self._button(pygame.Rect(action_box.x + 25, y, action_box.w - 50, 35), "BACK", self._close_defense_menu)
+        else:
+            actions = [
+                ("ATTACK", lambda: self._combat_choice(CombatChoice(CombatAction.ATTACK)), True),
+                ("DEFEND", self._open_defense_menu, True),
+                ("RECOVER WEAPON", lambda: self._combat_choice(CombatChoice(CombatAction.RECOVER_WEAPON)), player.disarmed_weapon_id is not None),
+                ("YIELD", lambda: self._combat_choice(CombatChoice(CombatAction.YIELD)), True)
+            ]
+            for label, action, enabled in actions:
+                self._button(pygame.Rect(action_box.x + 25, y, action_box.w - 50, 42), label, action, enabled, danger=label == "YIELD")
+                y += 51
+
+    def _draw_combatant_bar(self, box, fighter, y_offset: int, label: str) -> None:
+        label_surface = self.font_small.render(label, True, self.INK)
+        self.screen.blit(label_surface, (box.x + 22, box.y + y_offset))
+        ratio = fighter.current_health / max(fighter.max_health, 1)
+        bar = pygame.Rect(box.x + 22, box.y + y_offset + 25, box.w - 44, 18)
+        pygame.draw.rect(self.screen, (83, 49, 39), bar, border_radius=3)
+        fill = bar.copy()
+        fill.w = int(bar.w * ratio)
+        pygame.draw.rect(self.screen, self.GREEN if ratio > .4 else self.RED, fill, border_radius=3)
+        hp = self.font_small.render(f"{fighter.current_health}/{fighter.max_health}", True, self.INK)
+        self.screen.blit(hp, (bar.x, bar.bottom + 4))
+
+    def _open_defense_menu(self) -> None:
+        self.defense_menu = True
+
+    def _close_defense_menu(self) -> None:
+        self.defense_menu = False
+
+    def _combat_choice(self, choice: CombatChoice) -> None:
+        assert self.session is not None
+        round_number = self.session.engine.round_number + 1
+        self._append_story(
+            f"Round {round_number}",
+            WorldNarrator.round_status(self.session.player, self.session.opponent, round_number)
+        )
+        chosen = WorldNarrator.chosen_action(choice, round_number)
+        if chosen:
+            self._append_story(chosen)
+        outcome = self.session.advance(choice)
+        for action in outcome.actions:
+            if action.actor is self.session.player:
+                continue
+            description = WorldNarrator.combat_action(action)
+            if description:
+                self._append_story(description)
+        for attack in outcome.attacks:
+            self._append_story(*WorldNarrator.attack(attack))
+        if outcome.result is not None:
+            self._append_story(
+                WorldNarrator.combat_ending(outcome.result),
+                WorldNarrator.combat_aftermath(
+                    self.session.player,
+                    self.session.game.rooms["arena_gate"],
+                    outcome.result
+                )
+            )
+            self.combat_done = True
+        self.defense_menu = False
+
+    def _return_after_combat(self) -> None:
+        assert self.game is not None
+        if self.game.finished:
+            self._save_current()
+            self.page = "menu"
+        else:
+            self.page = "game"
+            self.session = None
+            location = self.game.locations.location_of(self.game.player)
+            if location:
+                self._set_story(WorldNarrator.room(self.game, location))
+                self._flush_activities()
+
+    def _save_current(self) -> None:
+        if self.game is None:
+            return
+        if self.current_save is None:
+            self.current_save = self.library.path_for(self.game.player.name)
+        save_game(self.game, self.current_save)
+        self._flash(f"Saved {self.game.player.name} to {self.current_save.name}.")
+
+    def _continue_game(self) -> None:
+        if self.game is not None:
+            self.page = "combat" if self.session is not None else "game"
+
+    def _return_to_menu(self) -> None:
+        self.page = "menu"
+        self.view = "room"
+
+    def _quit(self) -> None:
+        self.running = False
+
+    def _set_story(self, *paragraphs: str) -> None:
+        self.story = [paragraph for paragraph in paragraphs if paragraph]
+        self.story_scroll = 0
+        self.story_started = pygame.time.get_ticks()
+        self.story_reveal_from = 0
+
+    def _append_story(self, *paragraphs: str) -> None:
+        additions = [paragraph for paragraph in paragraphs if paragraph]
+        self.story.extend(additions)
+        self.story = self.story[-120:]
+        self.story_scroll = 0
+        self.story_started = pygame.time.get_ticks()
+        added_text = "\n\n".join(additions)
+        self.story_reveal_from = max(0, len("\n\n".join(self.story)) - len(added_text))
+
+    def _draw_story(self, rect, interactive_names: bool = False) -> None:
+        text = "\n\n".join(self.story)
+        if self.settings.typewriter_text and self.story_scroll == 0:
+            elapsed = pygame.time.get_ticks() - self.story_started
+            visible = min(len(text), self.story_reveal_from + int(elapsed * 0.16) + 1)
+            text = text[:visible]
+        nearby = self._nearby_gladiators() if interactive_names and self.game is not None else []
+        lines = self._wrap_story_lines(text, rect.w, nearby) if nearby else self._wrap_lines(
+            text,
+            self.font_body,
+            rect.w
+        )
+        line_height = self.font_body.get_linesize()
+        capacity = max(1, rect.h // line_height)
+        end = max(0, len(lines) - self.story_scroll)
+        start = max(0, end - capacity)
+        y = rect.y
+        for line in lines[start:end]:
+            rendered = self.font_body.render(line, True, self.INK)
+            self.screen.blit(rendered, (rect.x, y))
+            if nearby:
+                self._draw_story_name_links(line, rect.x, y, line_height, nearby)
+            y += line_height
+        if len(lines) > capacity:
+            hint = self.font_small.render("Mouse wheel to review", True, self.MUTED_INK)
+            self.screen.blit(hint, (rect.right - hint.get_width(), rect.bottom - hint.get_height()))
+
+    def _wrap_story_lines(self, text: str, width: int, fighters: list[Human]) -> list[str]:
+        """Wrap prose without splitting a nearby gladiator's clickable name."""
+        protected = text
+        for fighter in sorted(fighters, key=lambda value: len(value.name), reverse=True):
+            protected = protected.replace(fighter.name, fighter.name.replace(" ", "\u00a0"))
+
+        lines: list[str] = []
+        for paragraph in protected.splitlines() or [""]:
+            if not paragraph:
+                lines.append("")
+                continue
+            words = [word for word in paragraph.split(" ") if word]
+            current = words[0]
+            for word in words[1:]:
+                candidate = f"{current} {word}"
+                if self.font_body.size(candidate)[0] <= width:
+                    current = candidate
+                else:
+                    lines.append(current.replace("\u00a0", " "))
+                    current = word
+            lines.append(current.replace("\u00a0", " "))
+        return lines
+
+    def _draw_story_name_links(
+        self,
+        line: str,
+        x: int,
+        y: int,
+        line_height: int,
+        fighters: list[Human]
+    ) -> None:
+        """Highlight nearby names in prose and register each as a click target."""
+        matches = []
+        for fighter in fighters:
+            for match in re.finditer(re.escape(fighter.name), line):
+                matches.append((match.start(), match.end(), fighter))
+        for start, end, fighter in sorted(matches):
+            link_x = x + self.font_body.size(line[:start])[0]
+            label = line[start:end]
+            rendered = self.font_body.render(label, True, self.DARK_RED)
+            link_rect = pygame.Rect(link_x - 2, y, rendered.get_width() + 4, line_height)
+            pygame.draw.rect(self.screen, self.PALE_GOLD, link_rect, border_radius=2)
+            self.screen.blit(rendered, (link_x, y))
+            pygame.draw.line(
+                self.screen,
+                self.RED,
+                (link_x, y + rendered.get_height()),
+                (link_x + rendered.get_width(), y + rendered.get_height()),
+                1
+            )
+            self.buttons.append(ClickTarget(
+                link_rect,
+                lambda value=fighter, anchor=link_rect: self._open_fighter_context(value, anchor),
+                True,
+                fighter.name
+            ))
+
+    def _draw_wrapped(self, text: str, rect, font, color) -> int:
+        y = rect.y
+        for line in self._wrap_lines(text, font, rect.w):
+            if y + font.get_linesize() > rect.bottom:
+                break
+            rendered = font.render(line, True, color)
+            self.screen.blit(rendered, (rect.x, y))
+            y += font.get_linesize()
+        return y
+
+    @staticmethod
+    def _wrap_lines(text: str, font, width: int) -> list[str]:
+        lines: list[str] = []
+        for paragraph in text.splitlines() or [""]:
+            if not paragraph:
+                lines.append("")
+                continue
+            words = paragraph.split()
+            current = words[0]
+            for word in words[1:]:
+                candidate = f"{current} {word}"
+                if font.size(candidate)[0] <= width:
+                    current = candidate
+                else:
+                    lines.append(current)
+                    current = word
+            lines.append(current)
+        return lines
+
+    def _flash(self, message: str) -> None:
+        self.notice = message
+        self.notice_until = pygame.time.get_ticks() + 3500
+        app_logger().debug("UI notice: %s", message)
+
+    def _draw_notice(self) -> None:
+        if not self.notice or pygame.time.get_ticks() >= self.notice_until:
+            return
+        rendered = self.font_small.render(self.notice, True, (255, 240, 205))
+        box = rendered.get_rect()
+        box.inflate_ip(28, 18)
+        box.midbottom = (self.screen.get_width() // 2, self.screen.get_height() - 18)
+        pygame.draw.rect(self.screen, (39, 29, 25), box, border_radius=5)
+        pygame.draw.rect(self.screen, self.GOLD, box, 1, border_radius=5)
+        self.screen.blit(rendered, rendered.get_rect(center=box.center))
+
+
+def run_pygame() -> None:
+    PygameGame().run()

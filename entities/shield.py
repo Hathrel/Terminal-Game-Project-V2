@@ -16,7 +16,8 @@ class Shield(Item, BreakableItem):
 
     def __init__(self, name: str, defense: int, value: int, durability: int, material: Material):
         """Initialize a shield with material-scaled value and durability."""
-        super().__init__(" ".join([material.name, name]), floor(value * material.value_modifier))
+        self._base_name = name
+        super().__init__(" ".join([material.name, name]).strip(), floor(value * material.value_modifier))
         BreakableItem.__init__(self, floor(durability * material.stat_mod))
         self._material = material
         self._block_chance: int = material.block_chance
@@ -35,16 +36,20 @@ class Shield(Item, BreakableItem):
     @property
     def defense(self):
         """Return defense scaled by the shield's material."""
+        if self.broken:
+            return 0
         return floor(self._defense * self.__stat_mod)
 
     @property
     def block_chance(self):
         """Return the shield material's percentile block chance."""
+        if self.broken:
+            return 0
         return self._block_chance
 
     def block(self, blocking: bool) -> bool:
         """Roll to block if blocking is active, otherwise return False."""
-        if blocking:
+        if blocking and not self.broken:
             return roll_dice(100) <= self.block_chance
         else:
             return False

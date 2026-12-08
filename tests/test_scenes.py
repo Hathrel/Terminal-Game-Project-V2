@@ -52,6 +52,13 @@ class SceneConnectionTests(unittest.TestCase):
         self.assertIsNone(scene.up)
         self.assertIsNone(scene.down)
 
+    def test_scene_can_carry_an_optional_description(self):
+        plain = Scene("Atrium")
+        described = Scene("Baths", "Steam curls beneath a painted ceiling.")
+
+        self.assertEqual(plain.description, "")
+        self.assertEqual(described.description, "Steam curls beneath a painted ceiling.")
+
     def test_every_direction_connects_to_its_opposite(self):
         opposites = {
             Direction.NORTH: Direction.SOUTH,

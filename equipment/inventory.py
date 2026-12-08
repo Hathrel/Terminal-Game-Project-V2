@@ -94,6 +94,20 @@ class Inventory:
 
         return result
 
+    def add(self, item: Item) -> bool:
+        """Add an item instance to carried storage."""
+        if not isinstance(item, Item) or item.id in self.inventory:
+            return False
+        self.__add_inventory(item)
+        return True
+
+    def remove(self, item: Item) -> bool:
+        """Remove an exact item instance from carried storage."""
+        if not self.__is_in_inventory(item):
+            return False
+        self.__remove_inventory(item)
+        return True
+
     def equip_weapon(self, item: Item, slot: WeaponSlot) -> Dialogue_Courier:
         """Equip a carried weapon and reconcile any displaced equipment."""
         status: Inventory_Result | None = self.__validate_inventory(item)
@@ -264,7 +278,7 @@ class Inventory:
         assert context is not None
 
         if context.success_status:
-            assert isinstance(item, Armor)
+            assert isinstance(item, (Armor, Shield))
 
             if isinstance(item, Shield):
 
@@ -348,13 +362,25 @@ class Inventory:
         return result
 
     def buy(self, item: Item) -> bool:
-        """Buy a shallow copy of an item if its price is affordable."""
-        return False
+        """Buy an independent copy of an item if its price is affordable."""
+        if not isinstance(item, Item) or item.value < 0 or self.money < item.value:
+            return False
+        purchased_item = item.copy()
+        self.money -= item.value
+        self.__add_inventory(purchased_item)
+        return True
 
     def sell(self, item: Item) -> bool:
-        """Sell the first carried item with the given name at a durability-adjusted price."""
-        return False
+        """Sell an exact carried item at a durability-adjusted price."""
+        if not self.__is_in_inventory(item):
+            return False
+
+        condition = item.condition if hasattr(item, "condition") else 1.0
+        proceeds = max(1, int((item.value / 2) * condition)) if item.value > 0 else 0
+        self.__remove_inventory(item)
+        self.money += proceeds
+        return True
 
     def trash(self, item: Item) -> bool:
         """Discard the item if present and report whether it was removed."""
-        return False
+        return self.remove(item)

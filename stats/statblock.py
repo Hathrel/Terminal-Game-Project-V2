@@ -51,19 +51,19 @@ class StatBlock:
 
     @property
     def strength_mod(self) -> int:
-        return self._strength.modifier + self.luck_boost()
+        return self._strength.modifier
 
     @property
     def dexterity_mod(self) -> int:
-        return self._dexterity.modifier + self.luck_boost()
+        return self._dexterity.modifier
 
     @property
     def agility_mod(self) -> int:
-        return self._agility.modifier + self.luck_boost()
+        return self._agility.modifier
 
     @property
     def fortitude_mod(self) -> int:
-        return self._fortitude.modifier + self.luck_boost()
+        return self._fortitude.modifier
 
     # --------Bonus Rolls--------
 
@@ -112,7 +112,25 @@ class StatBlock:
                 self._luck.assign(points)
                 return #stat context?
             case _:
-                return #stat context?
+                raise ValueError("A valid statistic is required.")
+
+    def as_dict(self) -> dict[str, int]:
+        """Return base statistics in a persistence-friendly form."""
+        return {
+            "strength": self.strength,
+            "dexterity": self.dexterity,
+            "agility": self.agility,
+            "fortitude": self.fortitude,
+            "luck": self.luck
+        }
+
+    def restore(self, values: dict[str, int]):
+        """Restore base statistics from saved state."""
+        self._strength.set_base(values["strength"])
+        self._dexterity.set_base(values["dexterity"])
+        self._agility.set_base(values["agility"])
+        self._fortitude.set_base(values["fortitude"])
+        self._luck.set_base(values["luck"])
 
 
                 

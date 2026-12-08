@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 def inventory_check_m(inventory: Inventory) -> str:
     """Describe the footchest contents and include any positive coin balance."""
-    items = inventory.inventory
+    items = list(inventory.inventory.values())
     money = inventory.money
 
     if not items:

@@ -17,9 +17,10 @@ from .exceptions import (
 class Scene(Entity):
     """A named location with occupants and six directional connections."""
 
-    def __init__(self, name: str):
-        """Initialize an empty, disconnected room."""
+    def __init__(self, name: str, description: str = ""):
+        """Initialize an empty, disconnected room with optional atmosphere."""
         super().__init__(name)
+        self.description = description.strip()
         self._occupants: dict[UUID, Entity] = {}
         self._connections: dict[Direction, Scene | None] = {
             direction: None for direction in Direction

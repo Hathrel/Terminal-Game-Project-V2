@@ -18,7 +18,8 @@ class Weapon(Item, BreakableItem):
 
     def __init__(self, name: str, damage: int, attack: int, value: int, durability: int, material: Material, two_handed: bool):
         """Initialize a weapon's ratings, durability, material, and handedness."""
-        super().__init__(" ".join([material.name, name]), floor(value * material.value_modifier))
+        self._base_name = name
+        super().__init__(" ".join([material.name, name]).strip(), floor(value * material.value_modifier))
         BreakableItem.__init__(self, maxsize if durability == maxsize else floor(durability * material.stat_mod))
         self._material: Material = material
         self._damage: int = damage
@@ -56,7 +57,7 @@ class Weapon(Item, BreakableItem):
 
     def roll_damage(self, armor: int) -> int:
         """Roll weapon damage, add base damage, and subtract target armor."""
-        return roll_dice(self.damage) + self.damage - armor
+        return max(roll_dice(max(self.damage, 1)) + self.damage - armor, 0)
 
 class Blunt():
     """A weapon that can knock out a target on a hit."""
