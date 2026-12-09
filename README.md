@@ -44,10 +44,11 @@ The terminal explains its commands through `help`. Both interfaces operate on th
 - Move with `north`, `south`, `east`, `west`, `up`, and `down`.
 - Use `roster`, `challenge <name>`, `accept <name>`, and `decline <name>` to negotiate bouts.
 - Use `schedule` to follow the finite arena queue, `watch` at the gate or gallery, and `fight` when your bout is called. In the gallery, `wager <fighter> <coins>` backs a live fighter or increases an existing wager.
+- Use `wait` or **Wait One Turn** to advance the world without leaving your room. At the Arena Gate you can wait for your opponent to arrive, then enter your called bout.
 - During combat, `defend` grants a second choice: prepare to `parry`, `dodge`, `riposte`, or `counter`. A successful riposte disarms the opponent, who must spend a later action to `recover` the weapon.
 - Use `train` in the Training Yard and `rest` in the Stable or Infirmary.
 - Use `market`, `buy <number>`, and `sell <number>` in the Equipment Market.
-- Everyone enters a new career unarmed. The finite market carries randomized weapons—including spears—and complete armor material tiers, then changes its unsold stock every six world turns.
+- Everyone enters a new career unarmed. The market starts each year with 32 randomized offers across weapons and armor, including duplicate copies of common gear and at most two new steel armor pieces.
 - Market and inventory transactions do not consume world turns; traveling between rooms still does. NPCs buy from the same stock.
 - Review `stats`, `inventory`, `equipment`, `log`, `history <name>`, or `inspect <name>`.
 - Gladiator personality is never named in these views. It is expressed through decisions, dialogue, posture, and visible habits.
@@ -56,6 +57,7 @@ The terminal explains its commands through `help`. Both interfaces operate on th
 - Gallery spectators earn one base XP for every four live rounds they physically watch, capped at three per bout. At the end, each qualifying spectator gets one rare chance for a `Luck × 10` serendipity bonus. Wagers pay even money, cannot switch sides once placed, and are settled from the actual result even after the bettor leaves; a runner delivers the player's payout or loss notice. NPCs use the same systems during every bout, including the player's; cautious fighters favor the gallery as a safer way to learn and earn.
 - A season lasts 20 world turns. Historical eligibility asks for three bouts in a full year, then two, two, or one for later-season entrants. That quota reflects the measured throughput of one finite arena rather than an abstract calendar target. A scheduled or already-running bout counts as committed progress at the year boundary, so the queue cannot erase an active fighter's eligibility.
 - Twice per season, the arena master inserts a compulsory, competitively matched bout ahead of exhibitions. Every called bout gives both fighters exactly two turns to walk to the gate; the deadline turn is usable, but the next turn records an automatic loss for an absent fighter with no coin, experience, or annual fight credit.
+- Each time the arena master withdraws a called bout to make room for a compulsory card, both fighters' Hall of Legends quotas drop by one for that year, to a minimum of one required fight.
 - Every unique gladiator who refuses your challenge reduces that year's historical fight quota by one, down to a minimum of one. NPC careers receive the same allowance, but their challenge AI does not consider refusal progress and therefore cannot deliberately farm it.
 - The arena owner prefers eight active gladiators but imposes no cap. Recruitment probability follows a rising curve as the population falls below eight, remains possible above eight, and can bring several quiet arrivals in one world turn.
 - Fighters rise into a physical prime and decline by widening age bands. NPC retirement after fifty is a choice; those who remain active can eventually die naturally.

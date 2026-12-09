@@ -59,7 +59,14 @@ class GameStateTests(unittest.TestCase):
     def test_random_market_stock_guarantees_a_spear_and_entry_weapon(self):
         stock = create_market_stock(create_catalog(), randomizer=random.Random(71))
 
-        self.assertEqual(len(stock), 16)
+        self.assertEqual(len(stock), 32)
+        self.assertEqual(len({item.id for item in stock}), 32)
+        self.assertEqual(len({(type(item), type(item.material)) for item in stock}), 24)
+        self.assertLessEqual(sum(
+            isinstance(item.material, Steel)
+            and any(isinstance(item, armor_type) for armor_type, _ in ARMOR_TYPES)
+            for item in stock
+        ), 2)
         self.assertTrue(any(isinstance(item, Spear) for item in stock))
         self.assertTrue(any(
             hasattr(item, "attack") and isinstance(item.material, Wood)
@@ -242,15 +249,22 @@ class GameStateTests(unittest.TestCase):
         self.assertNotEqual(purchased.id, prototype.id)
         self.assertNotIn(prototype, self.game.catalog)
 
-    def test_market_refresh_replaces_stock_on_its_world_cadence(self):
+    def test_market_refresh_replaces_stock_only_at_new_year(self):
+        TimeKeeping.reset(83, 3, 13)
+        self.game.catalog = []
         replacement = [self.game.catalog_pool[-1]]
-        self.game.market_refresh_turn = self.game._world_turn_number()
-
-        with patch("game.game_state.create_market_stock", return_value=replacement):
-            self.assertTrue(self.game._refresh_market_if_due())
-
+        with (
+            patch("game.game_state.create_market_stock", return_value=replacement) as restock,
+            patch.object(self.game, "_run_npc_routines"),
+        ):
+            self.game.advance_time(7)
+            restock.assert_not_called()
+            self.assertEqual(self.game.catalog, [])
+            self.assertEqual(self.game.market_turns_until_refresh(), 1)
+            self.game.advance_time()
+            restock.assert_called_once_with(self.game.catalog_pool)
         self.assertEqual(self.game.catalog, replacement)
-        self.assertEqual(self.game.market_turns_until_refresh(), 6)
+        self.assertEqual(self.game.market_turns_until_refresh(), 80)
 
     def test_market_transactions_do_not_advance_world_time(self):
         self.game.player.inventory.money = 1000
@@ -266,7 +280,8 @@ class GameStateTests(unittest.TestCase):
     def test_npc_buys_and_equips_an_available_weapon_from_shared_stock(self):
         fighter = self.game.opponents[0]
         weapon = Dagger("Dagger", Bronze())
-        self.game.catalog = [weapon]
+        duplicate = weapon.copy()
+        self.game.catalog = [weapon, duplicate]
         fighter.inventory.money = weapon.value
         self.game.locations.move(fighter, Direction.EAST)
 
@@ -274,6 +289,11 @@ class GameStateTests(unittest.TestCase):
 
         self.assertNotIsInstance(fighter.inventory.main_weapon, Fists)
         self.assertEqual(fighter.inventory.main_weapon.name, weapon.name)
+        self.assertEqual(self.game.catalog, [duplicate])
+
+        self.game.locations.move(self.game.player, Direction.EAST)
+        self.game.player.inventory.money = duplicate.value
+        self.assertTrue(self.game.buy(0))
         self.assertEqual(self.game.catalog, [])
 
     def test_fight_updates_records_rewards_and_event_log(self):
@@ -462,19 +482,22 @@ class GameStateTests(unittest.TestCase):
         opponent = self.game.opponents[0]
         self.game.locations.move(player, Direction.WEST)
         self.game.schedule_bout(player, opponent)
-        self.game._start_next_scheduled_bout()
 
         with patch("game.game_state.randint", return_value=100):
+            self.game.wait()
+            self.assertIn("within 2 turns", self.game.player_reporting_notice())
             self.game.move_player(Direction.EAST)
+            self.assertIn("within 1 turn.", self.game.player_reporting_notice())
             self.game.move_player(Direction.NORTH)
 
         ticket = self.game.bout_queue[0]
         self.assertEqual(self.game._world_turn_number(), ticket.report_deadline)
         self.assertIs(self.game.locations.location_of(player), self.game.rooms["arena_gate"])
         self.assertEqual(player.losses, 0)
+        self.assertIn("Enter your bout", self.game.player_reporting_notice())
 
     def test_arena_master_card_prioritizes_without_erasing_exhibition(self):
-        first, second = self.game.opponents[:2]
+        first, second = self.game.player, self.game.opponents[0]
         self.game.schedule_bout(first, second)
         exhibition = self.game.bout_queue[0]
         self.game._start_next_scheduled_bout()
@@ -492,10 +515,26 @@ class GameStateTests(unittest.TestCase):
         self.assertIn(exhibition, self.game.bout_queue)
         self.assertFalse(exhibition.called)
         self.assertIsNone(exhibition.report_deadline)
+        self.assertIn("queued at #2", self.game.player_reporting_notice())
         self.assertEqual(
             original_locations,
             {fighter: self.game.locations.location_of(fighter) for fighter in (first, second)}
         )
+        self.game.bout_queue.pop(0)
+        self.game._start_next_scheduled_bout()
+        self.assertEqual(exhibition.report_deadline, self.game._world_turn_number() + 2)
+        self.assertIn("within 2 turns", self.game.player_reporting_notice())
+
+        TimeKeeping.reset(83, 0, 15)
+        self.game._consider_arena_master_card()
+
+        self.assertEqual(self.game.annual_postponement_count(first), 2)
+        self.assertEqual(self.game.annual_postponement_count(second), 2)
+        self.assertEqual(self.game.annual_fight_requirement(first), 1)
+        self.assertEqual(first.annual_fights, 0)
+        self.game._check_annual_quotas()
+        self.assertTrue(first.archive_eligible)
+        self.assertEqual(self.game.annual_postponement_count(first), 0)
 
     def test_arena_master_schedules_two_cards_per_season(self):
         TimeKeeping.reset(83, 0, 5)
@@ -1094,6 +1133,7 @@ class GameStateTests(unittest.TestCase):
         self.game._start_next_scheduled_bout()
         self.game.arena_master_cards_scheduled = 1
         self.game.carried_annual_commitments.add(self.game.player.id)
+        self.game.arena_postponements_this_year[self.game.player.id] = 2
 
         save_path = Path.cwd() / ".test_reporting_save.json"
         try:
@@ -1110,6 +1150,7 @@ class GameStateTests(unittest.TestCase):
         self.assertEqual(loaded.arena_master_season, self.game.arena_master_season)
         self.assertEqual(loaded.arena_master_cards_scheduled, 1)
         self.assertIn(loaded.player.id, loaded.carried_annual_commitments)
+        self.assertEqual(loaded.annual_postponement_count(loaded.player), 2)
 
     def test_old_impossible_quota_saves_restore_active_career_eligibility(self):
         save_path = Path.cwd() / ".test_old_calendar_save.json"
@@ -1157,7 +1198,7 @@ class GameStateTests(unittest.TestCase):
             [item.id for item in loaded.catalog],
             [item.id for item in self.game.catalog]
         )
-        self.assertEqual(loaded.market_refresh_turn, self.game.market_refresh_turn)
+        self.assertEqual(loaded.market_turns_until_refresh(), self.game.market_turns_until_refresh())
 
     def test_load_repairs_a_fighter_resurrected_after_recorded_death(self):
         fallen = self.game.opponents[0]
@@ -1239,6 +1280,34 @@ class GameStateTests(unittest.TestCase):
         )
 
 class TerminalTests(unittest.TestCase):
+    def test_wait_at_gate_gives_opponent_time_to_report(self):
+        game = GameState.new("Waiting Fighter")
+        player = game.player
+        opponent = game.opponents[0]
+        gate = game.rooms["arena_gate"]
+        game.locations.move(player, Direction.NORTH)
+        game.schedule_bout(player, opponent)
+        game._start_next_scheduled_bout()
+        ticket = game.bout_queue[0]
+        before = game._world_turn_number()
+        output: list[str] = []
+        terminal = TerminalGame(output_function=output.append)
+        terminal.game = game
+
+        with patch("game.game_state.randint", return_value=100):
+            self.assertTrue(terminal._handle_command("wait"))
+
+        self.assertEqual(game._world_turn_number(), before + 1)
+        self.assertIs(game.locations.location_of(player), gate)
+        self.assertIs(game.locations.location_of(opponent), gate)
+        self.assertIn(ticket, game.bout_queue)
+        self.assertIn("one turn", output[-1])
+
+        self.assertTrue(terminal._handle_command("wait"))
+        self.assertEqual(game._world_turn_number(), before + 1)
+        self.assertIn("Enter your called bout", output[-1])
+        self.assertEqual(player.losses, 0)
+
     def test_defend_prompts_for_a_specific_reaction(self):
         game = GameState.new("Guard Student")
         weapon = Dagger("Dagger", Bronze())

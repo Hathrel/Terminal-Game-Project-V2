@@ -1055,8 +1055,8 @@ class WorldNarrator:
                     f"{target} report by {activity.detail}. A missing fighter forfeits and earns nothing.\""
                 ), "player bout called")]
             return [pick((
-                f"A runner calls for {actor} and {target}. Their {authority} must begin after both "
-                f"report to the gate, no later than {activity.detail}.",
+                f"At the gate, a runner calls {actor} and {target} for their {authority}. "
+                f"Both fighters must report by {activity.detail}.",
                 f"The gate clerk sends word for {actor} and {target}: two turns to report for their "
                 f"{authority}, or the absent fighter forfeits.",
                 f"An official reads {actor} against {target} from the tablet and gives them until "

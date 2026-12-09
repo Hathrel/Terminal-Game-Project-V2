@@ -244,7 +244,7 @@ class GraphicalCommandParityTests(unittest.TestCase):
             "north", "south", "east", "west", "up", "down", "go",
             "look", "l", "help", "stats", "inspect", "roster",
             "inventory", "equipment", "challenge", "accept", "decline",
-            "schedule", "fight", "enter", "watch", "wager", "train", "rest",
+            "schedule", "fight", "enter", "watch", "wait", "wager", "train", "rest",
             "market", "buy", "sell", "equip", "unequip", "spend",
             "log", "history", "talk", "save", "retire", "quit", "exit",
             "attack", "defend", "yield", "recover", "parry", "dodge",

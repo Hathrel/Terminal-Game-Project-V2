@@ -41,7 +41,6 @@ PREFERRED_STABLE_POPULATION = 8
 NEWCOMER_BASE_CHANCE = 2
 MAX_NEWCOMERS_PER_ROUND = 4
 STREAK_PURSE_PER_WIN = 15
-MARKET_REFRESH_TURNS = 6
 TRAINING_BASE_EXPERIENCE = 4
 TRAINING_LEVEL_ADJUSTMENT = 1
 SPECTATOR_ROUNDS_PER_EXPERIENCE = 4
@@ -108,7 +107,6 @@ class GameState:
         self.events = EventLog()
         self.catalog_pool = create_catalog()
         self.catalog = create_market_stock(self.catalog_pool)
-        self.market_refresh_turn = self._world_turn_number() + MARKET_REFRESH_TURNS
         self.finished = False
         self._advancing = False
         self.active_bout: ActiveBout | None = None
@@ -118,6 +116,7 @@ class GameState:
         self.challenge_cooldowns: dict[tuple, int] = {}
         self.pending_player_challenges: list[Human] = []
         self.challenge_refusals_this_year: dict[UUID, set[UUID]] = {}
+        self.arena_postponements_this_year: dict[UUID, int] = {}
         self.carried_annual_commitments: set[UUID] = set()
         self.arena_master_season = (TimeKeeping.year(), TimeKeeping.season(True))
         self.arena_master_cards_scheduled = 0
@@ -299,6 +298,17 @@ class GameState:
         location = self.locations.location_of(self.player)
         assert location is not None
         return location
+
+    def wait(self) -> None:
+        """Spend one world turn in place while waiting for the next event."""
+        gate = self.rooms["arena_gate"]
+        if self.bout_queue and self.locations.location_of(self.player) is gate:
+            scheduled = self.bout_queue[0]
+            if scheduled.called and self.player in (scheduled.first, scheduled.second):
+                opponent = scheduled.second if scheduled.first is self.player else scheduled.first
+                if self.locations.location_of(opponent) is gate:
+                    raise RuntimeError("Your opponent is ready at the Arena Gate. Enter your called bout.")
+        self.advance_time()
 
     def train(self, fighter: Human | None = None) -> TrainingResult:
         """Award safe training experience and advance world time."""
@@ -494,6 +504,8 @@ class GameState:
                     # Judge the year before anyone can earn credit in the new one.
                     # A genuinely queued or active bout still counts as a commitment.
                     self._check_annual_quotas()
+                    self.catalog = create_market_stock(self.catalog_pool)
+                    app_logger().info("Market stock refreshed items=%s", len(self.catalog))
                 birthdays = [
                     fighter for fighter in self.active_gladiators
                     if fighter.age > ages_before.get(fighter.id, fighter.age)
@@ -501,7 +513,6 @@ class GameState:
                 self._process_birthdays(birthdays)
                 self._apply_passive_recovery()
                 now = self._world_turn_number()
-                self._refresh_market_if_due(now)
                 self.challenge_cooldowns = {
                     pair: expiry for pair, expiry in self.challenge_cooldowns.items()
                     if expiry > now
@@ -658,6 +669,10 @@ class GameState:
         ]
         for queued in displaced:
             queued.postpone()
+            for fighter in (queued.first, queued.second):
+                self.arena_postponements_this_year[fighter.id] = (
+                    self.annual_postponement_count(fighter) + 1
+                )
             self._emit_activity(
                 ActivityType.BOUT_POSTPONED,
                 queued.first,
@@ -821,18 +836,29 @@ class GameState:
         return f"Year {year}, {TimeKeeping.SEASON_MAP[season]}, turn {turn + 1}"
 
     def market_turns_until_refresh(self) -> int:
-        """Return how many world turns remain before the merchant changes stock."""
-        return max(0, self.market_refresh_turn - self._world_turn_number())
+        """Return the number of world turns until the first turn of next year."""
+        seasons_remaining = len(TimeKeeping.SEASON_MAP) - TimeKeeping.season(True)
+        return seasons_remaining * TimeKeeping.SEASON_LENGTH - TimeKeeping.turn() + 1
 
-    def _refresh_market_if_due(self, now: int | None = None) -> bool:
-        """Replace unsold stock once the market's pacing interval has elapsed."""
-        current_turn = self._world_turn_number() if now is None else now
-        if current_turn < self.market_refresh_turn:
-            return False
-        self.catalog = create_market_stock(self.catalog_pool)
-        self.market_refresh_turn = current_turn + MARKET_REFRESH_TURNS
-        app_logger().info("Market stock refreshed items=%s", len(self.catalog))
-        return True
+    def player_reporting_notice(self) -> str | None:
+        """Show the current reporting window anywhere the player can act."""
+        for position, bout in enumerate(self.bout_queue, start=1):
+            if self.player in (bout.first, bout.second):
+                break
+        else:
+            return None
+        opponent = bout.second if bout.first is self.player else bout.first
+        if position > 1 or not bout.called or bout.report_deadline is None:
+            return f"Bout vs. {opponent.name} queued at #{position}. Wait for the call before reporting."
+        gate = self.rooms["arena_gate"]
+        if self.locations.location_of(self.player) is gate:
+            if self.locations.location_of(opponent) is gate:
+                return "Bout called. Enter your bout at the Arena Gate."
+        turns = bout.report_deadline - self._world_turn_number()
+        if turns <= 0:
+            return "Bout called. This is the reporting deadline at the Arena Gate."
+        unit = "turn" if turns == 1 else "turns"
+        return f"Bout called. Report to the Arena Gate within {turns} {unit}."
 
     def scheduled_position(self, fighter: Human) -> int | None:
         for position, bout in enumerate(self.bout_queue, 1):
@@ -1888,6 +1914,7 @@ class GameState:
             fighter.annual_fights = 0
             fighter.entry_season = 0
         self.challenge_refusals_this_year.clear()
+        self.arena_postponements_this_year.clear()
 
     def _credit_completed_fight(self, fighter: Human) -> None:
         """Credit a bout once, satisfying a prior-year commitment first."""
@@ -1900,6 +1927,7 @@ class GameState:
         """Return the current calendar year's prorated archive quota."""
         requirement = ANNUAL_FIGHT_REQUIREMENTS.get(fighter.entry_season, 3)
         requirement -= self.annual_refusal_count(fighter)
+        requirement -= self.annual_postponement_count(fighter)
         return max(1, requirement)
 
     def annual_fight_progress(self, fighter: Human) -> int:
@@ -1918,6 +1946,10 @@ class GameState:
     def annual_refusal_count(self, fighter: Human) -> int:
         """Count unique gladiators who refused this fighter in the current year."""
         return len(self.challenge_refusals_this_year.get(fighter.id, set()))
+
+    def annual_postponement_count(self, fighter: Human) -> int:
+        """Count calls the arena master withdrew this calendar year."""
+        return self.arena_postponements_this_year.get(fighter.id, 0)
 
     def _newcomer_chance(self) -> int:
         """Return the owner's curved recruitment chance for the current roster."""

@@ -79,6 +79,9 @@ class TerminalGame:
         self._look()
 
         while not self.game.finished:
+            notice = self.game.player_reporting_notice()
+            if notice:
+                self.output(notice)
             try:
                 command = self.input("\n> ").strip()
             except (EOFError, KeyboardInterrupt):
@@ -155,6 +158,9 @@ class TerminalGame:
                 self._begin_called_bout()
             elif command == "watch":
                 self._watch()
+            elif command == "wait":
+                self.game.wait()
+                self.output("You wait in place for one turn.")
             elif command == "wager":
                 self._wager(arguments)
             elif command == "train":
@@ -213,6 +219,7 @@ class TerminalGame:
         self.output(
             "Commands:\n"
             "  north/south/east/west/up/down - move through a connected room\n"
+            "  wait - spend one turn in your current room\n"
             "  look, look <fighter>, stats [fighter], inspect <fighter>\n"
             "  roster, inventory, equipment\n"
             "  challenge <fighter> - propose and schedule a bout\n"
@@ -247,7 +254,8 @@ class TerminalGame:
             f"Annual fight progress {self.game.annual_fight_progress(fighter)}/"
             f"{self.game.annual_fight_requirement(fighter)}{commitment_note} | "
             f"Historical eligibility: {'intact' if fighter.archive_eligible else 'forfeited'} | "
-            f"Unique refusals this year: {self.game.annual_refusal_count(fighter)}"
+            f"Unique refusals this year: {self.game.annual_refusal_count(fighter)} | "
+            f"Arena-master postponements: {self.game.annual_postponement_count(fighter)}"
         )
 
     def _inspect(self, arguments: list[str]):
@@ -355,7 +363,7 @@ class TerminalGame:
         if origin is not self.game.rooms["arena_gate"]:
             raise RuntimeError("Report to the Arena Gate before entering your called bout.")
         if self.game.active_bout is not None:
-            raise RuntimeError("Another bout still occupies the sacred sands. You can 'watch' while you wait.")
+            raise RuntimeError("Another bout still occupies the sacred sands. Use 'watch' or 'wait'.")
         self._combat_round = 0
         self.output("\n" + WorldNarrator.combat_opening(self.game.player, opponent))
         result = self.game.begin_player_bout(
@@ -504,7 +512,7 @@ class TerminalGame:
             raise RuntimeError("Visit the Equipment Market to browse its stock.")
         self.output(WorldNarrator.market_browse(self.game.player))
         self.output(
-            f"The merchant changes the racks in {self.game.market_turns_until_refresh()} "
+            f"The annual restock is in {self.game.market_turns_until_refresh()} "
             "world turn(s)."
         )
         if not self.game.catalog:

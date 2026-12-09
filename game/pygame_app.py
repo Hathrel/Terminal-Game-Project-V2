@@ -46,6 +46,7 @@ GRAPHICAL_COMMAND_GROUPS = (
     (("schedule",), "Arena Schedule screen"),
     (("fight", "enter"), "Enter Called Bout button"),
     (("watch",), "Watch Bout button"),
+    (("wait",), "Wait One Turn button"),
     (("wager",), "Spectator Gallery wager screen"),
     (("train",), "Training Yard action"),
     (("rest",), "Stable and Infirmary action"),
@@ -593,7 +594,17 @@ class PygameGame:
         people_sidebar = pygame.Rect(sidebar.x - 220, 95, 200, height - 145)
         story_rect = pygame.Rect(65, 95, people_sidebar.x - 85, height - 145)
         self._panel(story_rect, True)
-        self._draw_story(story_rect.inflate(-38, -34), register_actions)
+        story_content = story_rect.inflate(-38, -34)
+        notice = self.game.player_reporting_notice()
+        if notice:
+            for line in self._wrap_lines(notice, self.font_small, story_content.w):
+                rendered = self.font_small.render(line, True, self.INK)
+                self.screen.blit(rendered, story_content.topleft)
+                story_content.top += rendered.get_height()
+                story_content.height -= rendered.get_height()
+            story_content.top += 10
+            story_content.height -= 10
+        self._draw_story(story_content, register_actions)
         self._panel(people_sidebar)
         self._draw_room_people(people_sidebar, register_actions)
         self._panel(sidebar)
@@ -703,6 +714,7 @@ class PygameGame:
                 actions.append((label, lambda value=direction: self._move(value), True))
         actions.extend(self._special_room_actions())
         actions.extend((
+            ("WAIT ONE TURN", self._wait, True),
             ("LOOK AROUND", self._look_around, True),
             ("ROSTER", lambda: self._open_view("roster"), True),
             ("INVENTORY", lambda: self._open_view("inventory"), True),
@@ -715,7 +727,7 @@ class PygameGame:
         gap = 6
         available = sidebar.bottom - start_y - 18
         if len(actions) * (button_h + gap) > available:
-            button_h = max(25, available // max(len(actions), 1) - 4)
+            button_h = max(22, available // len(actions) - 4)
             gap = 4
         y = start_y
         for label, action, enabled in actions:
@@ -939,6 +951,7 @@ class PygameGame:
                 "Look — LOOK AROUND or click a highlighted nearby name\n"
                 "Talk — click a name in prose or Here With You\n"
                 "Train / Rest — room-specific buttons\n"
+                "Wait — spend one turn in your current room\n"
                 "Market / Buy / Sell — Market and Footchest"
             ),
             (
@@ -1125,6 +1138,7 @@ class PygameGame:
         return [
             f"Status: {status}; archive eligible: {'yes' if fighter.archive_eligible else 'no'}",
             f"Annual fight progress {self.game.annual_fight_progress(fighter)}/{self.game.annual_fight_requirement(fighter)}{commitment_note}; unique refusals {self.game.annual_refusal_count(fighter)}",
+            f"Arena-master postponements this year: {self.game.annual_postponement_count(fighter)}",
             f"Age {fighter.age}; {fighter.age_condition}; physical modifier {fighter.physical_age_modifier:+d}",
             f"Level {fighter.progression.level}; experience {fighter.progression.current_experience}/{fighter.progression.next_level_requirement}",
             f"Health {fighter.current_health}/{fighter.max_health}; location: {location.name if location else 'none'}",
@@ -1286,7 +1300,7 @@ class PygameGame:
             box,
             "EQUIPMENT MARKET",
             f"Your purse: {self.game.player.inventory.money} coins · "
-            f"New stock in {self.game.market_turns_until_refresh()} world turn(s)"
+            f"Annual restock in {self.game.market_turns_until_refresh()} world turn(s)"
         )
         catalog = self.game.catalog
         if not catalog:
@@ -1330,11 +1344,7 @@ class PygameGame:
             return
         item = self.game.catalog[self.selected_index]
         if self.game.buy(self.selected_index):
-            purchased = next(
-                carried for carried in self.game.player.inventory.inventory.values()
-                if carried.name == item.name
-            )
-            self._append_story(WorldNarrator.purchase(self.game.player, purchased))
+            self._append_story(WorldNarrator.purchase(self.game.player, item))
         self.view = "room"
 
     def _draw_schedule(self, box) -> None:
@@ -1555,7 +1565,8 @@ class PygameGame:
             f"Career earnings: {player.career_earnings} coins",
             f"Current purse: {player.inventory.money} coins",
             f"Annual fight progress: {self.game.annual_fight_progress(player)}/{self.game.annual_fight_requirement(player)} required{commitment_note}",
-            f"Unique challenge refusals this year: {self.game.annual_refusal_count(player)}",
+            f"Annual quota adjustments: {self.game.annual_refusal_count(player)} unique refusals, "
+            f"{self.game.annual_postponement_count(player)} arena-master postponements",
             f"Historical eligibility: {'intact' if player.archive_eligible else 'forfeited'}"
         )
         for fact in facts:
@@ -1604,6 +1615,12 @@ class PygameGame:
         self._append_story(WorldNarrator.player_training(
             self.game.player, result.levels, result.experience
         ))
+        self._flush_activities()
+
+    def _wait(self) -> None:
+        assert self.game is not None
+        self.game.wait()
+        self._append_story("You wait in place for one turn.")
         self._flush_activities()
 
     def _rest(self) -> None:

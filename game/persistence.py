@@ -82,12 +82,15 @@ def save_game(game: GameState, path: str | Path):
             for challenger_id, refuser_ids
             in game.challenge_refusals_this_year.items()
         ],
+        "arena_postponements_this_year": {
+            str(fighter_id): count
+            for fighter_id, count in game.arena_postponements_this_year.items()
+        },
         "carried_annual_commitments": [
             str(fighter_id) for fighter_id in game.carried_annual_commitments
         ],
         "market": {
-            "stock": [_serialize_item(item) for item in game.catalog],
-            "refresh_turn": game.market_refresh_turn
+            "stock": [_serialize_item(item) for item in game.catalog]
         },
         "bout_queue": [
             {
@@ -156,9 +159,6 @@ def load_game(path: str | Path) -> GameState:
             _deserialize_item(item_data)
             for item_data in market_data.get("stock", [])
         ]
-        game.market_refresh_turn = market_data.get(
-            "refresh_turn", game.market_refresh_turn
-        )
 
     for fighter, fighter_data in zip(gladiators, data["gladiators"]):
         room_name = fighter_data.get("location")
@@ -188,6 +188,11 @@ def load_game(path: str | Path) -> GameState:
             UUID(fighter_id) for fighter_id in item.get("refuser_ids", [])
         }
         for item in data.get("challenge_refusals_this_year", [])
+    }
+    game.arena_postponements_this_year = {
+        UUID(fighter_id): count
+        for fighter_id, count in data.get("arena_postponements_this_year", {}).items()
+        if fighter_id in fighters_by_id
     }
     game.carried_annual_commitments = {
         UUID(fighter_id)

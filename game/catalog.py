@@ -35,7 +35,7 @@ ARMOR_TYPES = (
     (ShieldArm, "Shield")
 )
 
-DEFAULT_MARKET_STOCK = 16
+DEFAULT_MARKET_STOCK = 32
 _MARKET_RANDOM = Random()
 
 def create_catalog() -> list[Item]:
@@ -61,12 +61,16 @@ def create_market_stock(
     size: int = DEFAULT_MARKET_STOCK,
     randomizer: Random = _MARKET_RANDOM
 ) -> list[Item]:
-    """Draw a varied stock while guaranteeing weapons for unarmed newcomers."""
+    """Draw distinct offers and extra copies of ordinary equipment."""
     if size <= 0 or not catalog:
         return []
-    stock_size = min(size, len(catalog))
     weapons = [item for item in catalog if isinstance(item, Weapon)]
     armor = [item for item in catalog if not isinstance(item, Weapon)]
+    steel_armor = [item for item in armor if isinstance(item.material, Steel)]
+    ordinary_armor = [item for item in armor if not isinstance(item.material, Steel)]
+    # Keep the strongest armor scarce even with more offers on the racks.
+    armor = ordinary_armor + randomizer.sample(steel_armor, min(2, len(steel_armor)))
+    stock_size = min(size - size // 4, len(weapons) + len(armor))
     weapon_count = min(len(weapons), max(1, stock_size // 2))
     armor_count = min(len(armor), stock_size - weapon_count)
     weapon_count = min(len(weapons), stock_size - armor_count)
@@ -86,4 +90,6 @@ def create_market_stock(
         weapon_count - len(selected_weapons)
     ))
     stock = selected_weapons + randomizer.sample(armor, armor_count)
-    return sorted(stock, key=lambda item: item.value)
+    repeatable = [item for item in stock if not isinstance(item.material, Steel)]
+    stock.extend(randomizer.choices(repeatable or stock, k=size - len(stock)))
+    return sorted((item.copy() for item in stock), key=lambda item: item.value)
