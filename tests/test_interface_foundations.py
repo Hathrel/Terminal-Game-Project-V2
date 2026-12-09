@@ -18,7 +18,7 @@ from game.pygame_app import ClickTarget, GRAPHICAL_COMMANDS, PygameGame, pygame
 from game.save_library import SaveLibrary
 from game.settings import GameSettings
 from game.terminal import TerminalGame
-from utils import Armor_Slot, WeaponSlot
+from utils import Armor_Slot, Stat_Enum, WeaponSlot
 from world import TimeKeeping
 from world.scenes import Direction
 
@@ -193,7 +193,7 @@ class PlayerBoutSessionTests(unittest.TestCase):
         wager = session.bout.wagers[spectator.id]
         expected_money = 20 - wager.amount
         if wager.fighter_id == opponent.id:
-            expected_money += wager.amount * 2
+            expected_money += session.bout.odds[opponent.id].payout(wager.amount)
 
         session.advance(CombatChoice(CombatAction.YIELD))
 
@@ -377,6 +377,18 @@ class GraphicalCommandParityTests(unittest.TestCase):
 
         labels = {target.label for target in app.buttons}
         self.assertEqual(labels, expected)
+
+    @unittest.skipIf(pygame is None, "Pygame is not available")
+    def test_repeated_management_actions_leave_their_panel_open(self):
+        app = self._room_app()
+        app.notice = ""
+        app.notice_until = 0
+        app.view = "stats"
+
+        app._spend_stat(Stat_Enum.STRENGTH, "strength")
+
+        self.assertEqual(app.view, "stats")
+        self.assertIn("remains open", app.notice)
 
     @unittest.skipIf(pygame is None, "Pygame is not available")
     def test_challenge_answer_matches_terminal_and_holds_graphical_focus(self):

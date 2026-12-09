@@ -25,6 +25,8 @@ class ActivityType(Enum):
     BOUT_ROUND = "bout_round"
     SPECTATE = "spectate"
     WAGER = "wager"
+    WAGER_WITHDRAWN = "wager_withdrawn"
+    WAGER_ODDS = "wager_odds"
     WAGER_RESULT = "wager_result"
 
 

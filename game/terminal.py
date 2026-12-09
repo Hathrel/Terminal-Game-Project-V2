@@ -241,9 +241,14 @@ class TerminalGame:
     def _show_fighter(self, fighter):
         commitment = self.game.annual_commitment_credit(fighter)
         commitment_note = " (includes one committed bout)" if commitment else ""
+        health_line = (
+            f"HP {fighter.current_health}/{fighter.max_health}"
+            if fighter is self.game.player else
+            f"Maximum HP {fighter.max_health}; present wounds are not entered in the public ledger"
+        )
         self.output(
             f"{fighter.name} | Age {fighter.age} | Level {fighter.progression.level}\n"
-            f"HP {fighter.current_health}/{fighter.max_health} | Coins {fighter.inventory.money}\n"
+            f"{health_line} | Coins {fighter.inventory.money}\n"
             f"Age condition: {fighter.age_condition} "
             f"({fighter.physical_age_modifier:+d} physical modifier)\n"
             f"STR {fighter.stats.strength}  DEX {fighter.stats.dexterity}  "
@@ -251,11 +256,8 @@ class TerminalGame:
             f"Record {fighter.wins}-{fighter.losses}, Kills {fighter.kills} | "
             f"Streak {fighter.win_streak}, Purse {fighter.streak_purse} coins | "
             f"Unspent points {fighter.progression.bonus_points}\n"
-            f"Annual fight progress {self.game.annual_fight_progress(fighter)}/"
-            f"{self.game.annual_fight_requirement(fighter)}{commitment_note} | "
-            f"Historical eligibility: {'intact' if fighter.archive_eligible else 'forfeited'} | "
-            f"Unique refusals this year: {self.game.annual_refusal_count(fighter)} | "
-            f"Arena-master postponements: {self.game.annual_postponement_count(fighter)}"
+            f"Hall status: {'eligible' if fighter.win_streak >= 7 else 'not yet eligible'} | "
+            f"Challenges refused this year: {self.game.annual_refusal_count(fighter)}"
         )
 
     def _inspect(self, arguments: list[str]):
@@ -265,7 +267,11 @@ class TerminalGame:
         fighter = self._named_fighter(arguments, self.game.gladiators)
         self._show_fighter(fighter)
         status = "retired" if fighter.retired else "dead" if not fighter.alive else "active"
-        self.output(f"Career status: {status}; archive eligible: {fighter.archive_eligible}.")
+        hall_status = fighter.win_streak >= 7
+        self.output(
+            f"Career status: {status}; Hall status: {'eligible' if hall_status else 'not yet eligible'}; "
+            f"Hall induction eligibility: {hall_status} (requires a 7-win streak)."
+        )
 
     def _roster(self):
         assert self.game is not None
@@ -283,7 +289,7 @@ class TerminalGame:
                 activity = location.name if location is not None else "whereabouts unknown"
             self.output(
                 f"{index}. {fighter.name} - level {fighter.progression.level}, "
-                f"HP {fighter.current_health}/{fighter.max_health}, "
+                f"maximum HP {fighter.max_health}, "
                 f"record {fighter.wins}-{fighter.losses}, streak {fighter.win_streak}, "
                 f"purse {fighter.streak_purse} coins, {activity}"
             )
@@ -370,8 +376,12 @@ class TerminalGame:
             self._choose_combat_action,
             observer=self._show_combat_events
         )
-        self.output(WorldNarrator.combat_ending(result))
-        self.output(WorldNarrator.combat_aftermath(self.game.player, origin, result))
+        ending = WorldNarrator.combat_ending(result)
+        aftermath = WorldNarrator.combat_aftermath(self.game.player, origin, result)
+        self.output(ending)
+        self.output(aftermath)
+        self.game.record_story(ending, "combat")
+        self.game.record_story(aftermath, "combat")
 
     def _schedule(self):
         assert self.game is not None
@@ -409,18 +419,44 @@ class TerminalGame:
         assert self.game is not None
         bout = self.game.active_bout_status()
         if bout is None:
-            raise RuntimeError("The sacred sands are empty. There is nothing to wager on.")
+            if not self.game.bout_queue:
+                raise RuntimeError("There are no scheduled bouts open for wagering.")
+            self.output("Future bouts open for wagering:")
+            for position, scheduled in enumerate(self.game.bout_queue, 1):
+                self.output(
+                    f"{position}. {scheduled.first.name} ({scheduled.odds[scheduled.first.id].label}) "
+                    f"against {scheduled.second.name} ({scheduled.odds[scheduled.second.id].label})"
+                )
+            self.output("Use 'wager <fighter> <coins>' to choose a fighter by name.")
+            if not arguments:
+                return
+            try:
+                amount = int(arguments[-1])
+            except ValueError as error:
+                raise ValueError("The wager must end with a number of coins.") from error
+            fighter = self._named_fighter(arguments[:-1], [
+                fighter for bout in self.game.bout_queue
+                for fighter in (bout.first, bout.second)
+            ])
+            self.game.place_wager(self.game.player, fighter, amount)
+            return
         fighters = [bout.first, bout.second]
         existing = bout.wagers.get(self.game.player.id)
         if not arguments:
+            first_odds = bout.odds[bout.first.id].label
+            second_odds = bout.odds[bout.second.id].label
             self.output(
-                f"1. {bout.first.name}\n2. {bout.second.name}\n"
+                f"1. {bout.first.name} - {first_odds}\n"
+                f"2. {bout.second.name} - {second_odds}\n"
                 f"Coins available: {self.game.player.inventory.money}"
             )
             if existing is not None:
                 backed = next(fighter for fighter in fighters if fighter.id == existing.fighter_id)
                 self.output(f"Your current wager is {existing.amount} coins on {backed.name}.")
-            self.output("Use 'wager <fighter> <coins>' to place or increase a wager.")
+            if bout.engine.round_number > 0:
+                self.output("The opening odds remain posted, but betting closed at the first exchange.")
+            else:
+                self.output("Use 'wager <fighter> <coins>' to place or increase a wager.")
             return
         if len(arguments) < 2:
             raise ValueError("Name a fighter and the number of coins to wager.")
@@ -492,9 +528,11 @@ class TerminalGame:
                     description = WorldNarrator.combat_action(event)
                     if description:
                         self.output(description)
+                        self.game.record_story(description, "combat")
                 continue
             for line in WorldNarrator.attack(event):
                 self.output(line)
+                self.game.record_story(line, "combat")
 
     def _show_world_activities(self):
         assert self.game is not None
@@ -670,7 +708,15 @@ class TerminalGame:
             self._look()
             return
         fighter = self._roster_fighter(arguments)
-        if self.game.locations.location_of(fighter) is not self.game.locations.location_of(self.game.player):
+        player_location = self.game.locations.location_of(self.game.player)
+        live = self.game.live_bout
+        if live is not None and fighter in (live.first, live.second) and player_location in (
+            self.game.rooms["gallery"], self.game.rooms["arena_gate"]
+        ):
+            opponent = live.second if fighter is live.first else live.first
+            self.output("\n" + WorldNarrator.bout_fighter(fighter, opponent))
+            return
+        if self.game.locations.location_of(fighter) is not player_location:
             raise RuntimeError(f"You do not see {fighter.name} here.")
         self.output("\n" + WorldNarrator.fighter(self.game.player, fighter))
 

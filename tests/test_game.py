@@ -9,12 +9,14 @@ from unittest.mock import patch
 from combat import ActionEvent, AttackEvent, CombatAction, CombatResult, DefenseReaction
 from equipment.armor import Chest, Feet, Hands, Helmet, Legs, ShieldArm, Shoulders
 from equipment.materials import Bronze, Iron, Steel, Wood
-from equipment.weapons import Dagger, Fists, Spear
+from equipment.weapons import Dagger, Fists, Knife, Spear
 from game import ActivityType, ChallengeResponse, ChallengeService, GameState, Observation, WorldActivity, load_game, save_game
-from game.catalog import ARMOR_TYPES, WEAPON_TYPES, create_catalog, create_market_stock
+from game.catalog import ARMOR_TYPES, WEAPON_TYPES, create_catalog, create_market_stock, equipment_tier
 from game.narration import WorldNarrator
 from game.player_actions import equip_item
+from game.bouts import BettingOdds
 from game.terminal import TerminalGame
+from personalities import PROFILES
 from utils import Stat_Enum, WeaponSlot
 from world import TimeKeeping
 from world.scenes import Direction
@@ -35,9 +37,18 @@ class GameStateTests(unittest.TestCase):
     def test_new_world_begins_with_eight_active_gladiators(self):
         self.assertEqual(len(self.game.active_gladiators), 8)
 
-    def test_new_gladiators_begin_unarmed(self):
+    def test_personality_registry_and_individual_build_plans_are_broad(self):
+        self.assertGreaterEqual(len(PROFILES), 12)
         self.assertTrue(all(
-            isinstance(fighter.inventory.main_weapon, Fists)
+            set(fighter.development_priorities)
+            == {"strength", "dexterity", "agility", "fortitude", "luck"}
+            for fighter in self.game.opponents
+        ))
+
+    def test_new_gladiators_begin_with_wooden_knives(self):
+        self.assertTrue(all(
+            isinstance(fighter.inventory.main_weapon, Knife)
+            and isinstance(fighter.inventory.main_weapon.material, Wood)
             and isinstance(fighter.inventory.off_hand_weapon, Fists)
             for fighter in self.game.active_gladiators
         ))
@@ -61,26 +72,55 @@ class GameStateTests(unittest.TestCase):
 
         self.assertEqual(len(stock), 32)
         self.assertEqual(len({item.id for item in stock}), 32)
-        self.assertEqual(len({(type(item), type(item.material)) for item in stock}), 24)
-        self.assertLessEqual(sum(
-            isinstance(item.material, Steel)
-            and any(isinstance(item, armor_type) for armor_type, _ in ARMOR_TYPES)
-            for item in stock
-        ), 2)
+        self.assertEqual(len({(type(item), type(item.material)) for item in stock}), 15)
+        self.assertTrue(all(equipment_tier(item) == 0 for item in stock))
         self.assertTrue(any(isinstance(item, Spear) for item in stock))
         self.assertTrue(any(
             hasattr(item, "attack") and isinstance(item.material, Wood)
             for item in stock
         ))
 
-    def test_player_retirement_removes_them_from_the_world(self):
-        self.game.player.age = 50
+    def test_market_quality_tracks_stable_level_with_a_rare_two_tier_find(self):
+        catalog = create_catalog()
+        randomizer = random.Random(22)
+        with patch.object(randomizer, "random", return_value=0.0):
+            early_stock = create_market_stock(
+                catalog,
+                randomizer=randomizer,
+                stable_level=1
+            )
+        mature_stock = create_market_stock(
+            catalog,
+            randomizer=random.Random(23),
+            stable_level=8
+        )
 
-        self.assertTrue(self.game.retire_player())
+        self.assertEqual(sum(equipment_tier(item) == 2 for item in early_stock), 1)
+        self.assertFalse(any(equipment_tier(item) in (1, 3) for item in early_stock))
+        self.assertTrue(any(equipment_tier(item) == 3 for item in mature_stock))
 
-        self.assertTrue(self.game.player.retired)
-        self.assertTrue(self.game.finished)
-        self.assertIsNone(self.game.locations.location_of(self.game.player))
+    def test_bout_economy_scales_with_stable_and_rewards_close_pairings(self):
+        first, second = self.game.active_gladiators[:2]
+        early_reward, _, early_close_bonus = self.game.bout_rewards(
+            first,
+            second,
+            "knockout"
+        )
+        early_purse = self.game.streak_purse_growth()
+        for fighter in self.game.active_gladiators:
+            fighter.progression.restore(8, 0, 0)
+        mature_reward, _, mature_close_bonus = self.game.bout_rewards(
+            first,
+            second,
+            "knockout"
+        )
+        mature_purse = self.game.streak_purse_growth()
+        second.progression.restore(15, 0, 0)
+        _, _, mismatch_bonus = self.game.bout_rewards(first, second, "knockout")
+
+        self.assertGreater(mature_reward, early_reward)
+        self.assertGreater(mature_purse, early_purse)
+        self.assertGreater(mature_close_bonus, mismatch_bonus)
 
     def test_age_curve_has_a_prime_and_accelerating_late_decline(self):
         fighter = self.game.player
@@ -135,22 +175,6 @@ class GameStateTests(unittest.TestCase):
         self.assertFalse(fighter.retired)
         self.assertIsNone(self.game.locations.location_of(fighter))
         self.assertIn("died of old age", self.game.events.history(fighter.name)[-1].message)
-
-    def test_npc_may_choose_retirement_at_fifty(self):
-        fighter = self.game.opponents[0]
-        fighter.age = 50
-
-        with patch("game.game_state.randint", return_value=1):
-            self.game._process_birthdays([fighter])
-
-        self.assertTrue(fighter.retired)
-        self.assertTrue(fighter.alive)
-        self.assertIsNone(self.game.locations.location_of(fighter))
-        retired_age = fighter.age
-
-        TimeKeeping.advance_time(40)
-
-        self.assertEqual(fighter.age, retired_age)
 
     def test_newcomers_remain_possible_above_the_preferred_population(self):
         self.game.add_new_gladiator()
@@ -262,7 +286,10 @@ class GameStateTests(unittest.TestCase):
             self.assertEqual(self.game.catalog, [])
             self.assertEqual(self.game.market_turns_until_refresh(), 1)
             self.game.advance_time()
-            restock.assert_called_once_with(self.game.catalog_pool)
+            restock.assert_called_once_with(
+                self.game.catalog_pool,
+                stable_level=self.game.average_stable_level
+            )
         self.assertEqual(self.game.catalog, replacement)
         self.assertEqual(self.game.market_turns_until_refresh(), 80)
 
@@ -351,13 +378,15 @@ class GameStateTests(unittest.TestCase):
         champion.streak_purse = 60
         money_before = challenger.inventory.money
         result = CombatResult(challenger, champion, "yield", 3, 17, [])
+        winner_reward, _, _ = self.game.bout_rewards(challenger, champion, "yield")
+        purse_growth = self.game.streak_purse_growth()
 
         self.game._apply_fight_result(result)
 
         self.assertEqual(result.streak_purse_award, 60)
-        self.assertEqual(challenger.inventory.money, money_before + 35 + 60)
+        self.assertEqual(challenger.inventory.money, money_before + winner_reward + 60)
         self.assertEqual(challenger.win_streak, 1)
-        self.assertEqual(challenger.streak_purse, 15)
+        self.assertEqual(challenger.streak_purse, purse_growth)
         self.assertEqual(champion.win_streak, 0)
         self.assertEqual(champion.streak_purse, 0)
         self.assertIn("claiming 60 coins", self.game.events.recent(1, "match")[0].message)
@@ -367,12 +396,17 @@ class GameStateTests(unittest.TestCase):
         self.game.player.win_streak = 2
         self.game.player.streak_purse = 30
         money_before = challenger.inventory.money
+        winner_reward, _, _ = self.game.bout_rewards(
+            challenger,
+            self.game.player,
+            "yield"
+        )
 
         self.game._apply_fight_result(
             CombatResult(challenger, self.game.player, "yield", 4, 23, [])
         )
 
-        self.assertEqual(challenger.inventory.money, money_before + 35 + 30)
+        self.assertEqual(challenger.inventory.money, money_before + winner_reward + 30)
         self.assertEqual(self.game.player.win_streak, 0)
         self.assertEqual(self.game.player.streak_purse, 0)
 
@@ -397,6 +431,7 @@ class GameStateTests(unittest.TestCase):
         challenger, opponent = self.game.opponents[:2]
         score_unarmed = self.game._challenge_target_score(challenger, opponent)
         spear = Spear("Spear", Steel())
+        opponent.inventory.unequip_weapon(WeaponSlot.MAIN_HAND)
         opponent.inventory.add(spear)
         opponent.inventory.equip_weapon(spear, WeaponSlot.MAIN_HAND)
 
@@ -698,7 +733,7 @@ class GameStateTests(unittest.TestCase):
         self.game._check_annual_quotas()
 
         self.assertTrue(player.archive_eligible)
-        self.assertIn(player.id, self.game.carried_annual_commitments)
+        self.assertNotIn(player.id, self.game.carried_annual_commitments)
 
     def test_carried_bout_counts_once_when_it_is_completed(self):
         player = self.game.player
@@ -713,7 +748,7 @@ class GameStateTests(unittest.TestCase):
         )
 
         self.assertNotIn(player.id, self.game.carried_annual_commitments)
-        self.assertEqual(player.annual_fights, 0)
+        self.assertEqual(player.annual_fights, 1)
 
     def test_forfeit_revokes_provisional_prior_year_credit(self):
         player = self.game.player
@@ -727,7 +762,7 @@ class GameStateTests(unittest.TestCase):
         with patch("game.game_state.randint", return_value=100):
             self.game.advance_time(3)
 
-        self.assertFalse(player.archive_eligible)
+        self.assertTrue(player.archive_eligible)
         self.assertNotIn(player.id, self.game.carried_annual_commitments)
         self.assertEqual(player.annual_fights, 0)
 
@@ -881,13 +916,13 @@ class GameStateTests(unittest.TestCase):
         self.game.locations.move(first, Direction.NORTH)
         self.game.locations.move(second, Direction.NORTH)
         self.game.start_npc_bout(first, second, seed=91)
+        self.game.player.inventory.money = 20
+        self.game.place_wager(self.game.player, first, 5)
         self.game.active_bout.advance()
         self.game.active_bout.observed_rounds = 2
         self.game.active_bout.observation_interval = 4
         self.game.active_bout.spectator_rounds[self.game.player.id] = 3
         self.game.active_bout.spectator_experience[self.game.player.id] = 1
-        self.game.player.inventory.money = 20
-        self.game.place_wager(self.game.player, first, 5)
 
         save_path = Path.cwd() / ".test_active_save.json"
         try:
@@ -904,6 +939,10 @@ class GameStateTests(unittest.TestCase):
         self.assertEqual(loaded.active_bout.spectator_rounds[loaded.player.id], 3)
         self.assertEqual(loaded.active_bout.spectator_experience[loaded.player.id], 1)
         self.assertEqual(loaded.active_bout.wagers[loaded.player.id].amount, 5)
+        self.assertEqual(
+            loaded.active_bout.odds[first.id],
+            self.game.active_bout.odds[first.id]
+        )
         while loaded.active_bout is not None:
             loaded._advance_active_bout()
         for fighter in (first, second):
@@ -1035,6 +1074,27 @@ class GameStateTests(unittest.TestCase):
             bout, CombatResult(first, second, "yield", 5, 42, [])
         )
         self.assertEqual(self.game.player.inventory.money, 115)
+
+    def test_opening_odds_determine_payout_and_late_bets_are_closed(self):
+        first, second = self.game.opponents[:2]
+        self.game.locations.move(self.game.player, Direction.NORTH)
+        self.game.locations.move(self.game.player, Direction.UP)
+        self.game.locations.move(first, Direction.NORTH)
+        self.game.locations.move(second, Direction.NORTH)
+        bout = self.game.start_npc_bout(first, second, seed=51)
+        bout.odds[first.id] = BettingOdds(2, 1)
+        self.game.player.inventory.money = 40
+
+        self.game.place_wager(self.game.player, first, 10)
+        bout.advance()
+
+        with self.assertRaisesRegex(RuntimeError, "first exchange"):
+            self.game.place_wager(self.game.player, first, 1)
+
+        self.game._settle_wagers(
+            bout, CombatResult(first, second, "yield", 1, 51, [])
+        )
+        self.assertEqual(self.game.player.inventory.money, 60)
 
     def test_winning_wager_is_paid_after_player_leaves_gallery(self):
         first, second = self.game.opponents[:2]

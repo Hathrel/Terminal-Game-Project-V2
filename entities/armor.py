@@ -18,7 +18,7 @@ class Armor(Item, BreakableItem):
         """Initialize material-scaled value and durability with armor ratings."""
         self._base_name = name
         super().__init__(" ".join([material.name, name]).strip(), floor(value * material.value_modifier))
-        BreakableItem.__init__(self, floor(durability * material.stat_mod))
+        BreakableItem.__init__(self, max(1, floor(durability * material.durability_modifier)))
         self._material: Material = material
         self._defense: int = defense
         self._armor: int = armor
@@ -31,21 +31,35 @@ class Armor(Item, BreakableItem):
     @property
     def __stat_mod(self):
         """Return the armor material's statistic multiplier."""
-        return self.material.stat_mod
+        return self.material.armor_modifier
 
     @property
     def defense(self):
         """Return defense scaled by the armor's material."""
         if self.broken:
             return 0
-        return floor(self._defense * self.__stat_mod)
+        return round(self.scaled_defense)
+
+    @property
+    def scaled_defense(self) -> float:
+        """Return unrounded defense so a complete suit scales smoothly."""
+        if self.broken:
+            return 0.0
+        return self._defense * self.__stat_mod
 
     @property
     def armor(self):
         """Return damage protection scaled by the armor's material."""
         if self.broken:
             return 0
-        return floor(self._armor * self.__stat_mod)
+        return round(self.scaled_armor)
+
+    @property
+    def scaled_armor(self) -> float:
+        """Return unrounded protection so a complete suit scales smoothly."""
+        if self.broken:
+            return 0.0
+        return self._armor * self.__stat_mod
 
     def __repr__(self):
         """Return the armor's name."""

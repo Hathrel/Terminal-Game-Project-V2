@@ -17,7 +17,9 @@ class Human(Entity, AgingEntity):
         controller: Controller_Type,
         birth_season: int = 0,
         entity_id: UUID | None = None,
-        personality: str = "balanced"
+        personality: str = "balanced",
+        development_priorities: tuple[str, ...] | list[str] | None = None
+        , aspiration: str = "glory"
     ):
         """Initialize a level-one character with default attributes and an empty inventory."""
         from equipment import Inventory
@@ -30,6 +32,8 @@ class Human(Entity, AgingEntity):
         self.conscious: bool = True
         self.controller: Controller_Type = controller
         self.personality = personality
+        self.development_priorities = tuple(development_priorities or ())
+        self.aspiration = aspiration
         self.is_defending = False
         self.disarmed_weapon_id: UUID | None = None
         self.inventory: Inventory = Inventory()

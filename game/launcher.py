@@ -6,7 +6,7 @@ import argparse
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Gladiator Simulator")
+    parser = argparse.ArgumentParser(description="Sacred Sands")
     parser.add_argument(
         "--terminal",
         action="store_true",

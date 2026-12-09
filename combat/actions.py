@@ -18,6 +18,8 @@ class DefenseReaction(Enum):
     DODGE = auto()
     RIPOSTE = auto()
     COUNTER = auto()
+    RECOVER_WEAPON = auto()
+    SWITCH_WEAPON = auto()
 
 @dataclass(frozen=True)
 class CombatChoice:
@@ -33,3 +35,11 @@ class Personality(Enum):
     COWARDLY = auto()
     OPPORTUNISTIC = auto()
     BALANCED = auto()
+    DUELIST = auto()
+    TACTICIAN = auto()
+    SENTINEL = auto()
+    SHOWMAN = auto()
+    SURVIVOR = auto()
+    ASPIRANT = auto()
+    GAMBLER = auto()
+    STOIC = auto()

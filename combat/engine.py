@@ -7,9 +7,9 @@ import logging
 from collections.abc import Callable
 
 from dialogue import WeaponContext
-from entities import Blunt, Human, Weapon
+from entities import Armor, Blunt, Human, Weapon
 from equipment.armor import Helmet
-from equipment.weapons import Fists
+from equipment.weapons import Dagger, Fists, Knife
 from utils import WeaponSlot
 from .actions import CombatAction, CombatChoice, DefenseReaction
 from .results import ActionEvent, AttackEvent, CombatResult
@@ -25,6 +25,7 @@ PARRY_CAP = 45
 RIPOSTE_CAP = 35
 NORMAL_ATTACK_DIE = 30
 COUNTER_ATTACK_DIE = 15
+MAX_ARMOR_ABSORPTION_PERCENT = 70
 LOG = logging.getLogger("gladiator.combat")
 
 
@@ -103,6 +104,13 @@ class CombatEngine:
             self._finish(self.first, self.second, "yield")
             return []
 
+        for fighter, choice in ((self.first, first_choice), (self.second, second_choice)):
+            if choice.action == CombatAction.DEFEND:
+                if choice.reaction == DefenseReaction.RECOVER_WEAPON:
+                    self._recover_weapon(fighter)
+                elif choice.reaction == DefenseReaction.SWITCH_WEAPON:
+                    self._switch_weapon(fighter)
+
         turns = [
             (self.first, self.second, first_choice.action),
             (self.second, self.first, second_choice.action)
@@ -121,15 +129,14 @@ class CombatEngine:
                 continue
             if action == CombatAction.ATTACK:
                 self._attack(attacker, defender)
+                if not self.complete and self._should_offhand_attack(attacker):
+                    self._attack(attacker, defender, offhand=True)
                 if not self.complete and attacker.stats.second_attack_roll:
                     self._attack(attacker, defender)
             elif action == CombatAction.RECOVER_WEAPON:
-                weapon_name = self._recover_weapon(attacker)
-                if weapon_name:
-                    next(
-                        event for event in reversed(self.actions)
-                        if event.actor is attacker and event.round_number == self.round_number
-                    ).weapon_name = weapon_name
+                # Recovering retrieves a disarmed weapon; equipping it requires
+                # a defensive reaction on a later turn.
+                continue
 
         if not self.complete:
             self.first.recover_health(self.first.stats.fortitude_recovery)
@@ -200,9 +207,25 @@ class CombatEngine:
             return CombatChoice(choice, DefenseReaction.DODGE)
         return CombatChoice(choice)
 
-    def _attack(self, attacker: Human, defender: Human, counterattack: bool = False):
+    def _should_offhand_attack(self, fighter: Human) -> bool:
+        weapon = fighter.inventory.off_hand_weapon
+        if not isinstance(weapon, (Knife, Dagger)) or weapon.broken:
+            return False
+        chances = {
+            "duelist": 75, "opportunistic": 65, "berserker": 50,
+            "showman": 45, "tactician": 35, "balanced": 25,
+        }
+        return random.randint(1, 100) <= chances.get(fighter.personality, 20)
+
+    def _attack(
+        self,
+        attacker: Human,
+        defender: Human,
+        counterattack: bool = False,
+        offhand: bool = False,
+    ):
         """Resolve one weapon attack and update the fight if it ends."""
-        weapon = attacker.inventory.main_weapon
+        weapon = attacker.inventory.off_hand_weapon if offhand else attacker.inventory.main_weapon
         if weapon.broken:
             weapon = Fists()
         attack_die = COUNTER_ATTACK_DIE if counterattack else NORMAL_ATTACK_DIE
@@ -308,6 +331,7 @@ class CombatEngine:
                 event.blocked = True
                 if shield.damage_item(1):
                     event.equipment_broken.append(shield.name)
+                    defender.inventory.unequip_broken(shield)
                 self._try_counter(defender, attacker, event, counterattack)
                 return
 
@@ -318,19 +342,65 @@ class CombatEngine:
             + attacker.physical_age_modifier,
             1
         )
-        event.armor_absorbed = min(defender.armor, max(event.raw_damage - 1, 0))
-        event.damage = max(event.raw_damage - defender.armor, 1)
-        finishing_blow = event.damage >= defender.current_health
-        lethal_blow = finishing_blow and random.randint(1, 100) <= 15
-
-        if finishing_blow and not lethal_blow:
-            event.damage = max(defender.current_health - 1, 0)
-            defender.take_damage(event.damage)
-            defender.conscious = False
+        if offhand:
+            event.raw_damage = max(1, round(event.raw_damage * 0.5))
+        crushing_blow = not offhand and attack_roll >= NORMAL_ATTACK_DIE - 3
+        crushing_overflow = 0
+        if crushing_blow:
+            # Crushing force is a separate damage channel.  Worn armor's
+            # remaining durability acts as a shared pool against it before
+            # ordinary armor mitigation is applied to the strike itself.
+            worn_for_crush = [
+                item for item in defender.inventory.armor.equipped
+                if isinstance(item, Armor) and not item.broken
+            ]
+            crushing_damage = max(1, weapon.damage // 2)
+            durability_pool = sum(item.current_durability for item in worn_for_crush)
+            absorbed_crushing = min(crushing_damage, durability_pool)
+            crushing_overflow = crushing_damage - absorbed_crushing
+            remaining = absorbed_crushing
+            index = 0
+            while remaining and worn_for_crush:
+                piece = worn_for_crush[index % len(worn_for_crush)]
+                if piece.current_durability > 0:
+                    piece.damage_item(1)
+                    remaining -= 1
+                index += 1
+            for piece in worn_for_crush:
+                if piece.broken:
+                    event.equipment_broken.append(piece.name)
+                    defender.inventory.unequip_broken(piece)
+        # Armor remains powerful, but even a complete superior suit cannot
+        # reduce every lesser weapon to the same one-point scratch.
+        maximum_absorption = event.raw_damage * MAX_ARMOR_ABSORPTION_PERCENT // 100
+        event.armor_absorbed = min(defender.armor, maximum_absorption)
+        event.damage = max(event.raw_damage - event.armor_absorbed, 1) + crushing_overflow
+        remaining_health = defender.current_health - event.damage
+        # A weapon kill should be possible, but not routine: in the current
+        # damage curve this floor yields just under half of finishing blows as
+        # deaths. Fists retain their wider survival band.
+        knockout_floor = -9 if isinstance(weapon, Fists) else -5
+        if remaining_health <= 2:
+            if remaining_health >= knockout_floor:
+                event.damage = max(defender.current_health - 1, 0)
+                defender.take_damage(event.damage)
+                defender.conscious = False
+            else:
+                defender.take_damage(event.damage)
         else:
             defender.take_damage(event.damage)
-        if weapon.damage_item(1):
+        # Weapons, like armor, should not become a repair bill simply because
+        # a fight contains many exchanges.  Ordinary contact is expected;
+        # only a rare crushing impact stresses the weapon's construction.
+        if crushing_blow and weapon.damage_item(1):
             event.equipment_broken.append(weapon.name)
+            attacker.inventory.unequip_broken(weapon)
+        if crushing_blow:
+            offhand_weapon = attacker.inventory.off_hand_weapon
+            if isinstance(offhand_weapon, (Knife, Dagger)) and offhand_weapon.damage_item(1):
+                event.equipment_broken.append(offhand_weapon.name)
+                attacker.inventory.unequip_broken(offhand_weapon)
+
 
         if isinstance(weapon, Blunt) and weapon.roll_knockout(True):
             event.knockout = True
@@ -340,6 +410,7 @@ class CombatEngine:
                 event.knockout = False
                 if helmet.damage_item(1):
                     event.equipment_broken.append(helmet.name)
+                    defender.inventory.unequip_broken(helmet)
             else:
                 defender.conscious = False
 
@@ -406,6 +477,26 @@ class CombatEngine:
             return ""
         fighter.disarmed_weapon_id = None
         return item.name
+
+    @staticmethod
+    def _switch_weapon(fighter: Human) -> str:
+        """Defensively replace the main weapon with the best carried weapon."""
+        options = [
+            item for item in fighter.inventory.inventory.values()
+            if isinstance(item, Weapon) and not item.broken and not item.two_handed
+        ]
+        if not options:
+            return ""
+        target = max(options, key=lambda item: item.damage + item.attack * 2)
+        if fighter.inventory.main_weapon is target:
+            return target.name
+        fighter.inventory.unequip_weapon(WeaponSlot.MAIN_HAND)
+        result = fighter.inventory.equip_weapon(target, WeaponSlot.MAIN_HAND)
+        context = result.get_context(WeaponContext)
+        if context is None or not context.success_status:
+            return ""
+        fighter.disarmed_weapon_id = None
+        return target.name
 
     def _finish(self, winner: Human, loser: Human, reason: str):
         """Record a final result and clear transient stances."""

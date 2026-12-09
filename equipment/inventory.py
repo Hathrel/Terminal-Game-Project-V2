@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dialogue import Dialogue_Courier, ArmorContext, InventoryContext, WeaponContext
 from entities import Weapon, Item, Shield, Armor
-from .armor_stand import ArmorStand
-from .weapon_stand import WeaponStand
+from .armor_stand import ARMOR_SLOT_MAP, ArmorStand
+from .weapon_stand import WEAPON_SLOT_MAP, WeaponStand
 from utils import Armor_Slot, Inventory_Result, WeaponSlot
 from uuid import UUID
 
@@ -360,6 +360,20 @@ class Inventory:
         # ArmorContext (always).
         # InventoryContext (only if unequip succeeded).
         return result
+
+    def unequip_broken(self, item: Item) -> bool:
+        """Remove a newly broken equipped item and retain it as carried scrap."""
+        if not getattr(item, "broken", False):
+            return False
+        for weapon_slot, (attribute, _) in WEAPON_SLOT_MAP.items():
+            if getattr(self._weapon, attribute) is item:
+                self.unequip_weapon(weapon_slot)
+                return True
+        for armor_slot, (attribute, _) in ARMOR_SLOT_MAP.items():
+            if getattr(self.armor, attribute) is item:
+                self.unequip_armor(armor_slot)
+                return True
+        return False
 
     def buy(self, item: Item) -> bool:
         """Buy an independent copy of an item if its price is affordable."""

@@ -1,5 +1,7 @@
 """Keep an autonomous arena bout alive across world turns."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -18,6 +20,8 @@ class ScheduledBout:
     organizer_bout: bool = False
     called_at: int | None = None
     report_deadline: int | None = None
+    wagers: dict[UUID, BoutWager] = field(default_factory=dict)
+    odds: dict[UUID, BettingOdds] = field(default_factory=dict)
 
     def call(self, world_turn: int, grace_turns: int = 2) -> None:
         """Notify both fighters and start their shared reporting clock."""
@@ -40,6 +44,22 @@ class BoutWager:
     amount: int
 
 
+@dataclass(frozen=True)
+class BettingOdds:
+    """Lock the profit returned for each unit staked at bout opening."""
+
+    numerator: int
+    denominator: int
+
+    @property
+    def label(self) -> str:
+        return f"{self.numerator}:{self.denominator}"
+
+    def payout(self, stake: int) -> int:
+        """Return the original stake plus winnings, rounded down to whole coins."""
+        return stake + max(1, stake * self.numerator // self.denominator)
+
+
 @dataclass
 class PlayerBout:
     """Expose a player fight to the same living world as any other bout."""
@@ -48,6 +68,7 @@ class PlayerBout:
     spectator_rounds: dict[UUID, int] = field(default_factory=dict)
     spectator_experience: dict[UUID, int] = field(default_factory=dict)
     wagers: dict[UUID, BoutWager] = field(default_factory=dict)
+    odds: dict[UUID, BettingOdds] = field(default_factory=dict)
 
     @property
     def first(self) -> Human:
@@ -74,6 +95,7 @@ class ActiveBout:
     spectator_rounds: dict[UUID, int] = field(default_factory=dict)
     spectator_experience: dict[UUID, int] = field(default_factory=dict)
     wagers: dict[UUID, BoutWager] = field(default_factory=dict)
+    odds: dict[UUID, BettingOdds] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.observation_interval not in (3, 4):

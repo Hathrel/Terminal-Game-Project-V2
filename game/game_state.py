@@ -7,31 +7,45 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from math import ceil, floor
 from random import choice, randint
+import json
+from pathlib import Path
 from uuid import UUID
 
 from combat import CombatAction, CombatChoice, CombatEngine, CombatResult, NPCController, Personality
 from entities import Armor, Human, Item, Shield, Weapon
 from equipment.armor import Chest, Feet, Hands, Helmet, Legs, ShieldArm, Shoulders
-from equipment.weapons import Fists
+from equipment.materials import Wood
+from equipment.weapons import Dagger, Fists, Knife
+from personalities import PERSONALITY_KEYS, personality_profile, weighted_destination
 from utils import Armor_Slot, Controller_Type, Name_Generator, Stat_Enum, WeaponSlot
 from world import TimeKeeping
 from world.scenes import Direction, LocationManager, Scene
 from .activities import ActivityType, Observation, WorldActivity
-from .bouts import ActiveBout, BoutWager, PlayerBout, ScheduledBout
+from .bouts import ActiveBout, BettingOdds, BoutWager, PlayerBout, ScheduledBout
 from .catalog import create_catalog, create_market_stock
 from .challenges import ChallengeService
 from .equipment_assessment import equipment_gap, equipment_rating
 from .events import EventLog, WorldEvent
 from .logging_config import app_logger
+from .hall_of_legends import induct
 
 PlayerChooser = Callable[[Human, Human], CombatAction | CombatChoice]
 RoundObserver = Callable[[list], None]
 
 PERSONALITY_MAP: dict[str, Personality] = {
-    "berserker": Personality.BERSERKER,
-    "cowardly": Personality.COWARDLY,
-    "opportunistic": Personality.OPPORTUNISTIC,
-    "balanced": Personality.BALANCED
+    key: Personality[key.upper()] for key in PERSONALITY_KEYS
+}
+
+ASPIRATIONS = {
+    "berserker": ("legend", "legend", "survival"),
+    "cowardly": ("survival", "survival", "freedom"),
+    "opportunistic": ("freedom", "wealth", "legend"),
+    "duelist": ("legend", "mastery", "freedom"),
+    "showman": ("legend", "wealth", "legend"),
+    "sentinel": ("survival", "freedom", "mastery"),
+    "survivor": ("survival", "freedom", "survival"),
+    "tactician": ("mastery", "freedom", "legend"),
+    "balanced": ("freedom", "legend", "survival"),
 }
 
 STABLE_REST_BASE = 25
@@ -40,6 +54,8 @@ PASSIVE_RECOVERY = 1
 PREFERRED_STABLE_POPULATION = 8
 NEWCOMER_BASE_CHANCE = 2
 MAX_NEWCOMERS_PER_ROUND = 4
+LETHAL_YEAR_DEATH_THRESHOLD = 3
+# Kept for reconstructing purses in saves made before purses were serialized.
 STREAK_PURSE_PER_WIN = 15
 TRAINING_BASE_EXPERIENCE = 4
 TRAINING_LEVEL_ADJUSTMENT = 1
@@ -105,8 +121,16 @@ class GameState:
         self.locations = LocationManager()
         self.rooms = self._create_rooms()
         self.events = EventLog()
+        self.story_log: list[dict[str, str | int]] = []
+        self.yearly_deaths = 0
+        self.story_log_path = Path("logs") / "story_log.jsonl"
+        self.story_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.story_log_path.write_text("", encoding="utf-8")
         self.catalog_pool = create_catalog()
-        self.catalog = create_market_stock(self.catalog_pool)
+        self.catalog = create_market_stock(
+            self.catalog_pool,
+            stable_level=self.average_stable_level
+        )
         self.finished = False
         self._advancing = False
         self.active_bout: ActiveBout | None = None
@@ -133,6 +157,7 @@ class GameState:
             TimeKeeping.season(True),
             personality="balanced"
         )
+        cls._equip_starter_weapon(player)
         game = cls(player)
         game.locations.place(player, game.rooms["stable"])
 
@@ -180,12 +205,7 @@ class GameState:
                 name: max(value, fighter.stats.as_dict()[name])
                 for name, value in player_stats.items()
             }
-            preferred = {
-                "berserker": "strength",
-                "cowardly": "fortitude",
-                "opportunistic": "dexterity",
-                "balanced": "agility"
-            }[fighter.personality]
+            preferred = personality_profile(fighter.personality).stat_priorities[0]
             strengthened[preferred] += level_advantage
             fighter.stats.restore(strengthened)
             fighter.progression.restore(target_level, randint(0, 75), 0)
@@ -237,6 +257,11 @@ class GameState:
             "from the rafters, unable to mask the sharper smells of vinegar, blood, and "
             "freshly boiled linen."
         )
+        hall = Scene(
+            "Hall of Legends",
+            "Beneath the stable, oil lamps burn before carved names and bronze plaques. "
+            "The air is cool, still, and heavy with the memory of fighters who bought their freedom."
+        )
         gallery = Scene(
             "Spectator Gallery",
             "Stone benches descend toward the arena far below. Sunlight flashes on helmets "
@@ -250,6 +275,7 @@ class GameState:
         stable.connect(market, Direction.EAST)
         stable.connect(training, Direction.WEST)
         stable.connect(infirmary, Direction.SOUTH)
+        stable.connect(hall, Direction.DOWN)
 
         return {
             "stable": stable,
@@ -258,7 +284,8 @@ class GameState:
             "market": market,
             "training": training,
             "infirmary": infirmary,
-            "gallery": gallery
+            "gallery": gallery,
+            "hall": hall
         }
 
     @property
@@ -270,19 +297,37 @@ class GameState:
         return [fighter for fighter in self.active_gladiators if fighter is not self.player]
 
     def add_new_gladiator(self) -> Human:
-        """Generate and place an autonomous, initially unarmed gladiator."""
+        """Generate, equip, and place a new autonomous gladiator."""
         personality = choice(list(PERSONALITY_MAP))
+        priorities = list(personality_profile(personality).stat_priorities)
         fighter = Human(
             Name_Generator.assign_name(),
             randint(18, 35),
             Controller_Type.AI,
             TimeKeeping.season(True),
-            personality=personality
+            personality=personality,
+            development_priorities=priorities
         )
+        fighter.aspiration = choice(ASPIRATIONS.get(personality, ("freedom",)))
+        # Temperament supplies the bias, not an identical build script.  UUID
+        # bits provide persistent variety without consuming world-event rolls.
+        selector = fighter.id.int
+        for index in range(1, len(priorities)):
+            if (selector >> (index * 3)) & 0b111 <= 2:
+                priorities[index - 1], priorities[index] = priorities[index], priorities[index - 1]
+        fighter.development_priorities = tuple(priorities)
+        self._equip_starter_weapon(fighter)
         self.gladiators.append(fighter)
         self.locations.place(fighter, self.rooms["stable"])
         self._record("arrival", f"{fighter.name} joined the stable.", fighter)
         return fighter
+
+    @staticmethod
+    def _equip_starter_weapon(fighter: Human) -> None:
+        """Issue the same basic wooden knife to every new career."""
+        knife = Knife("Knife", Wood())
+        fighter.inventory.add(knife)
+        fighter.inventory.equip_weapon(knife, WeaponSlot.MAIN_HAND)
 
     def move_player(self, direction: Direction) -> Scene:
         """Move the player one connected room and advance the world."""
@@ -362,7 +407,8 @@ class GameState:
         opponent: Human,
         player_chooser: PlayerChooser | None = None,
         seed: int | None = None,
-        observer: RoundObserver | None = None
+        observer: RoundObserver | None = None,
+        scheduled: ScheduledBout | None = None
     ) -> CombatResult:
         """Run one exclusive arena bout and apply its world consequences."""
         sands = self.rooms["sands"]
@@ -388,7 +434,14 @@ class GameState:
 
         try:
             engine = CombatEngine(self.player, opponent, seed)
-            bout = PlayerBout(engine)
+            bout = PlayerBout(
+                engine,
+                wagers=scheduled.wagers if scheduled is not None else {},
+                odds=(
+                    scheduled.odds if scheduled is not None
+                    else self._opening_odds(self.player, opponent)
+                )
+            )
             self.player_bout = bout
             npc = NPCController(PERSONALITY_MAP[opponent.personality])
             player_action = player_chooser if player_chooser is not None else NPCController().choose_turn
@@ -461,12 +514,19 @@ class GameState:
 
     def retire_player(self) -> bool:
         """Retire through age or purchase the player's freedom."""
+        if self.locations.location_of(self.player) is not self.rooms["hall"]:
+            return False
         cost = self.freedom_cost(self.player)
         if self.player.age < 50 and self.player.inventory.money < cost:
             return False
         if self.player.age < 50:
             self.player.inventory.money -= cost
         self.player.retired = True
+        if self.player.win_streak >= 7:
+            outcome = "retired" if self.player.age >= 50 else "purchased freedom"
+            induct(self.player, self, outcome, f"Year {TimeKeeping.year()}, {TimeKeeping.season()}, turn {TimeKeeping.turn()}")
+        else:
+            Name_Generator.release_name(self.player.name)
         TimeKeeping._unregister(self.player)
         if self.locations.location_of(self.player) is not None:
             self.locations.remove(self.player)
@@ -501,11 +561,19 @@ class GameState:
                 }
                 TimeKeeping.advance_time()
                 if TimeKeeping.year() != previous_year:
+                    self.yearly_deaths = 0
                     # Judge the year before anyone can earn credit in the new one.
                     # A genuinely queued or active bout still counts as a commitment.
                     self._check_annual_quotas()
-                    self.catalog = create_market_stock(self.catalog_pool)
-                    app_logger().info("Market stock refreshed items=%s", len(self.catalog))
+                    self.catalog = create_market_stock(
+                        self.catalog_pool,
+                        stable_level=self.average_stable_level
+                    )
+                    app_logger().info(
+                        "Market stock refreshed items=%s stable_level=%.2f",
+                        len(self.catalog),
+                        self.average_stable_level
+                    )
                 birthdays = [
                     fighter for fighter in self.active_gladiators
                     if fighter.age > ages_before.get(fighter.id, fighter.age)
@@ -539,6 +607,7 @@ class GameState:
                     self._start_next_scheduled_bout()
 
                 self._consider_npc_retirement()
+                self._refresh_scheduled_odds()
         finally:
             self._advancing = False
             app_logger().debug("World advanced to=%s", TimeKeeping.snapshot())
@@ -576,11 +645,13 @@ class GameState:
             raise RuntimeError("One of those gladiators is already committed to a scheduled bout.")
         if first not in self.active_gladiators or second not in self.active_gladiators:
             raise RuntimeError("Both gladiators must have active careers to schedule a bout.")
-        self.bout_queue.append(ScheduledBout(
+        ticket = ScheduledBout(
             first,
             second,
-            first is self.player or second is self.player
-        ))
+            first is self.player or second is self.player,
+            odds=self._opening_odds(first, second)
+        )
+        self.bout_queue.append(ticket)
         app_logger().info(
             "Scheduled bout position=%s first=%s second=%s",
             len(self.bout_queue), first.name, second.name
@@ -654,7 +725,8 @@ class GameState:
             first,
             second,
             first is self.player or second is self.player,
-            organizer_bout=True
+            organizer_bout=True,
+            odds=self._opening_odds(first, second)
         )
         insert_at = next(
             (
@@ -740,18 +812,21 @@ class GameState:
             + first.win_streak * 3
             + second.win_streak * 3
         )
-        first_need = max(
-            0, self.annual_fight_requirement(first) - first.annual_fights
+        average_annual_fights = (
+            sum(fighter.annual_fights for fighter in self.active_gladiators)
+            / max(len(self.active_gladiators), 1)
         )
-        second_need = max(
-            0, self.annual_fight_requirement(second) - second.annual_fights
-        )
-        # A card should pull neglected careers into the arena without blindly
-        # matching the weakest fighter against the strongest. Reward covering
-        # two under-active careers, then let competitive balance decide among them.
+        first_need = max(0, round(average_annual_fights - first.annual_fights))
+        second_need = max(0, round(average_annual_fights - second.annual_fights))
+        first_refusals = self.annual_refusal_count(first)
+        second_refusals = self.annual_refusal_count(second)
+        # Annual activity is a scheduling signal, not an archive requirement.
+        # Pull neglected careers toward the sands without blindly matching the
+        # weakest fighter against the strongest.
         neglected = (
             min(first_need, second_need) * 80
             + (first_need + second_need) * 35
+            + (first_refusals + second_refusals) * 45
         )
         recent_rematch = any(
             event.category == "match"
@@ -895,7 +970,7 @@ class GameState:
         if self.locations.location_of(opponent) is not self.rooms["arena_gate"]:
             self.bout_queue.insert(0, scheduled)
             raise RuntimeError(f"{opponent.name} has not yet reached the Arena Gate.")
-        return self.fight(opponent, player_chooser, seed, observer)
+        return self.fight(opponent, player_chooser, seed, observer, scheduled)
 
     def watch_bout(self) -> ActiveBout:
         """Observe one combat round, advancing the world after three or four rounds."""
@@ -911,14 +986,25 @@ class GameState:
         return bout
 
     def place_wager(self, bettor: Human, fighter: Human, amount: int) -> BoutWager:
-        """Place or increase one gallery wager without advancing world time."""
-        bout = self.live_bout
+        """Place or increase a wager on a queued or live bout without time passing."""
+        bout = next(
+            (ticket for ticket in self.bout_queue if fighter in (ticket.first, ticket.second)),
+            None
+        )
+        if bout is None and self.live_bout is not None and fighter in (
+            self.live_bout.first, self.live_bout.second
+        ):
+            bout = self.live_bout
         if bout is None:
-            raise RuntimeError("The sacred sands are empty. There is nothing to wager on.")
+            raise RuntimeError("That gladiator has no bout open for wagering.")
         if self.locations.location_of(bettor) is not self.rooms["gallery"]:
             raise RuntimeError("Wagers are taken only from the Spectator Gallery.")
+        if bettor in (bout.first, bout.second):
+            raise RuntimeError("Gladiators cannot wager on their own bouts.")
         if fighter not in (bout.first, bout.second):
-            raise ValueError("Choose one of the two gladiators currently on the sands.")
+            raise ValueError("Choose one of the two gladiators in that bout.")
+        if hasattr(bout, "engine") and bout.engine.round_number > 0:
+            raise RuntimeError("The bookmaker closed the slate at the first exchange.")
         if not isinstance(amount, int) or amount <= 0:
             raise ValueError("A wager must be a positive number of coins.")
         if amount > bettor.inventory.money:
@@ -958,11 +1044,106 @@ class GameState:
         )
         return wager
 
+    def withdraw_wager(self, bettor: Human, fighter: Human) -> int:
+        """Return a scheduled stake in full while the betting slate remains open."""
+        if self.locations.location_of(bettor) is not self.rooms["gallery"]:
+            raise RuntimeError("Wagers can be withdrawn only from the Spectator Gallery.")
+        bout = next(
+            (
+                ticket for ticket in self.bout_queue
+                if any(wager.fighter_id == fighter.id for wager in ticket.wagers.values())
+                and bettor.id in ticket.wagers
+            ),
+            None
+        )
+        if bout is None:
+            raise RuntimeError(f"{bettor.name} has no scheduled wager on {fighter.name}.")
+        wager = bout.wagers.pop(bettor.id)
+        bettor.inventory.money += wager.amount
+        self._record(
+            "wager",
+            f"{bettor.name} withdrew {wager.amount} coins from {fighter.name}.",
+            bettor,
+            fighter
+        )
+        self._emit_activity(
+            ActivityType.WAGER_WITHDRAWN,
+            bettor,
+            origin=self.rooms["gallery"],
+            target=fighter,
+            amount=wager.amount
+        )
+        return wager.amount
+
+    def _refresh_scheduled_odds(self) -> None:
+        """Reprice queued bouts and notify every bettor whose quoted return changed."""
+        fighters_by_id = {fighter.id: fighter for fighter in self.gladiators}
+        for bout in self.bout_queue:
+            new_odds = self._opening_odds(bout.first, bout.second)
+            old_odds = bout.odds or new_odds
+            if new_odds == old_odds:
+                bout.odds = new_odds
+                continue
+            bout.odds = new_odds
+            for bettor_id, wager in bout.wagers.items():
+                old = old_odds.get(wager.fighter_id)
+                new = new_odds.get(wager.fighter_id)
+                bettor = fighters_by_id.get(bettor_id)
+                backed = fighters_by_id.get(wager.fighter_id)
+                if bettor is None or backed is None or old is None or new is None or old == new:
+                    continue
+                self._record(
+                    "odds",
+                    f"Odds on {backed.name} moved from {old.label} to {new.label} for {bettor.name}.",
+                    bettor,
+                    backed
+                )
+                self._emit_activity(
+                    ActivityType.WAGER_ODDS,
+                    bettor,
+                    origin=self.rooms["gallery"],
+                    target=backed,
+                    detail=f"{old.label}|{new.label}",
+                    amount=wager.amount
+                )
+
+    @classmethod
+    def _opening_odds(cls, first: Human, second: Human) -> dict[UUID, BettingOdds]:
+        """Price both fighters once from relative strength and opening condition."""
+        def conditioned_strength(fighter: Human) -> float:
+            health = fighter.current_health / max(fighter.max_health, 1)
+            return cls.fighter_strength(fighter) * (.55 + .45 * health)
+
+        first_score = conditioned_strength(first)
+        second_score = conditioned_strength(second)
+        total = max(first_score + second_score, 1)
+
+        def price(probability: float) -> BettingOdds:
+            if probability >= .72:
+                return BettingOdds(1, 3)
+            if probability >= .62:
+                return BettingOdds(1, 2)
+            if probability >= .55:
+                return BettingOdds(2, 3)
+            if probability >= .45:
+                return BettingOdds(1, 1)
+            if probability >= .38:
+                return BettingOdds(3, 2)
+            if probability >= .28:
+                return BettingOdds(2, 1)
+            return BettingOdds(3, 1)
+
+        return {
+            first.id: price(first_score / total),
+            second.id: price(second_score / total)
+        }
+
     def start_npc_bout(
         self,
         first: Human,
         second: Human,
-        seed: int | None = None
+        seed: int | None = None,
+        scheduled: ScheduledBout | None = None
     ) -> ActiveBout:
         """Put two NPCs on the finite arena sands and leave their bout running."""
         sands = self.rooms["sands"]
@@ -986,7 +1167,12 @@ class GameState:
         self.active_bout = ActiveBout(
             CombatEngine(first, second, seed),
             NPCController(PERSONALITY_MAP[first.personality]),
-            NPCController(PERSONALITY_MAP[second.personality])
+            NPCController(PERSONALITY_MAP[second.personality]),
+            wagers=scheduled.wagers if scheduled is not None else {},
+            odds=(
+                scheduled.odds if scheduled is not None
+                else self._opening_odds(first, second)
+            )
         )
         return self.active_bout
 
@@ -1111,7 +1297,20 @@ class GameState:
                 amount=luck_bonus
             )
 
-    def _settle_wagers(self, bout: ActiveBout | PlayerBout, result: CombatResult):
+    def _refund_scheduled_wagers(self, bout: ScheduledBout) -> None:
+        """Return every stake when a queued contest disappears without a winner."""
+        fighters_by_id = {fighter.id: fighter for fighter in self.gladiators}
+        for bettor_id, wager in bout.wagers.items():
+            bettor = fighters_by_id.get(bettor_id)
+            if bettor is not None:
+                bettor.inventory.money += wager.amount
+        bout.wagers.clear()
+
+    def _settle_wagers(
+        self,
+        bout: ActiveBout | PlayerBout | ScheduledBout,
+        result: CombatResult
+    ):
         """Settle every wager regardless of where its bettor went afterward."""
         fighters_by_id = {fighter.id: fighter for fighter in self.gladiators}
         for bettor_id, wager in bout.wagers.items():
@@ -1120,7 +1319,8 @@ class GameState:
             if bettor is None or backed is None:
                 continue
             won = backed is result.winner
-            payout = wager.amount * 2 if won else 0
+            odds = bout.odds.get(backed.id, BettingOdds(1, 1))
+            payout = odds.payout(wager.amount) if won else 0
             bettor.inventory.money += payout
             detail = "won" if won else "lost"
             self._record(
@@ -1196,12 +1396,7 @@ class GameState:
             and occupant not in unavailable
         ]
         challenger = choice(fighters)
-        challenge_drive = {
-            "berserker": 85,
-            "cowardly": 25,
-            "opportunistic": 60,
-            "balanced": 50
-        }[challenger.personality]
+        challenge_drive = personality_profile(challenger.personality).challenge_drive
         if randint(1, 100) > challenge_drive:
             return set()
 
@@ -1289,22 +1484,13 @@ class GameState:
     @staticmethod
     def _challenge_target_score(challenger: Human, opponent: Human) -> int:
         """Balance experience, visible condition, and streak money when choosing a target."""
-        purse_weight = {
-            "berserker": 100,
-            "cowardly": 40,
-            "opportunistic": 150,
-            "balanced": 80
-        }[challenger.personality]
+        profile = personality_profile(challenger.personality)
+        purse_weight = profile.purse_weight
         level_gap = abs(opponent.progression.level - challenger.progression.level)
         health_percent = opponent.current_health * 100 // max(opponent.max_health, 1)
         visible_vulnerability = (100 - health_percent) // 4
         purse_appeal = opponent.streak_purse * purse_weight // 100
-        caution = {
-            "berserker": 30,
-            "cowardly": 100,
-            "opportunistic": 75,
-            "balanced": 60
-        }[challenger.personality]
+        caution = profile.gear_caution
         gear_advantage = equipment_gap(challenger, opponent) * caution // 100
         return purse_appeal + visible_vulnerability + gear_advantage - level_gap * 30
 
@@ -1313,10 +1499,10 @@ class GameState:
         while self.bout_queue:
             scheduled = self.bout_queue[0]
             if not scheduled.first.conscious_alive or not scheduled.second.conscious_alive:
-                self.bout_queue.pop(0)
+                self._refund_scheduled_wagers(self.bout_queue.pop(0))
                 continue
             if scheduled.first.retired or scheduled.second.retired:
-                self.bout_queue.pop(0)
+                self._refund_scheduled_wagers(self.bout_queue.pop(0))
                 continue
             break
         if not self.bout_queue:
@@ -1361,7 +1547,7 @@ class GameState:
             destination=self.rooms["sands"],
             target=scheduled.second
         )
-        self.start_npc_bout(scheduled.first, scheduled.second)
+        self.start_npc_bout(scheduled.first, scheduled.second, scheduled=scheduled)
 
     def _expire_overdue_bout(self) -> bool:
         """Resolve a called bout whose two-turn reporting window has closed."""
@@ -1396,13 +1582,22 @@ class GameState:
             no_shows = [scheduled.first, scheduled.second]
 
         self.bout_queue.pop(0)
+        # A missed call costs a quarter of the bout's winner purse.  The amount
+        # is intentionally meaningful at every stable level without bankrupting
+        # a fighter who is already struggling.
+        scheduled_purse = self.bout_rewards(
+            scheduled.first, scheduled.second, "forfeit"
+        )[0]
+        absence_fine = max(1, scheduled_purse // 4)
         if winner is not None:
             winner.wins += 1
             self._credit_completed_fight(winner)
         for fighter in no_shows:
-            fighter.losses += 1
+            if winner is not None:
+                fighter.losses += 1
             fighter.win_streak = 0
             fighter.streak_purse = 0
+            fighter.inventory.money = max(0, fighter.inventory.money - absence_fine)
             if fighter.id in self.carried_annual_commitments:
                 # The previous year accepted this called bout provisionally.
                 # A no-show means it never became a qualifying fight.
@@ -1412,12 +1607,13 @@ class GameState:
         if winner is None:
             message = (
                 f"{scheduled.first.name} and {scheduled.second.name} both forfeited "
-                "by failing to report to the Arena Gate."
+                f"by failing to report to the Arena Gate. The bout is a draw; each is fined {absence_fine} coins."
             )
         else:
             message = (
                 f"{winner.name} received a forfeit victory when "
-                f"{no_shows[0].name} failed to report to the Arena Gate."
+                f"{no_shows[0].name} failed to report to the Arena Gate. "
+                f"The absent fighter is fined {absence_fine} coins."
             )
         self._record("forfeit", message, scheduled.first, scheduled.second)
         self._emit_activity(
@@ -1426,7 +1622,7 @@ class GameState:
             origin=gate,
             target=winner if winner is not None else no_shows[-1],
             detail="double" if winner is None else "single",
-            amount=int(scheduled.organizer_bout)
+            amount=absence_fine
         )
         app_logger().info(
             "Bout forfeited first=%s second=%s winner=%s deadline=%s no_shows=%s",
@@ -1436,6 +1632,13 @@ class GameState:
             scheduled.report_deadline,
             ",".join(fighter.name for fighter in no_shows)
         )
+        if winner is None:
+            self._refund_scheduled_wagers(scheduled)
+        else:
+            self._settle_wagers(
+                scheduled,
+                CombatResult(winner, no_shows[0], "forfeit", 0, 0, [])
+            )
         return True
 
     def _run_npc_routines(self, acted: set):
@@ -1467,18 +1670,9 @@ class GameState:
                 continue
 
             health = fighter.current_health / fighter.max_health
-            recovery_threshold = {
-                "berserker": 0.4,
-                "cowardly": 0.85,
-                "opportunistic": 0.65,
-                "balanced": 0.7
-            }[fighter.personality]
-            infirmary_threshold = {
-                "berserker": 0.25,
-                "cowardly": 0.55,
-                "opportunistic": 0.4,
-                "balanced": 0.45
-            }[fighter.personality]
+            profile = personality_profile(fighter.personality)
+            recovery_threshold = profile.recovery_threshold
+            infirmary_threshold = profile.infirmary_threshold
             if health < recovery_threshold:
                 if location is self.rooms["infirmary"]:
                     recovered = self._complete_rest(fighter)
@@ -1508,12 +1702,7 @@ class GameState:
                     self._move_npc_toward(fighter, destination)
                 continue
 
-            training_drive = {
-                "berserker": 85,
-                "cowardly": 45,
-                "opportunistic": 55,
-                "balanced": 70
-            }[fighter.personality]
+            training_drive = profile.training_drive
             if location is self.rooms["training"] and randint(1, 100) <= training_drive:
                 result = self._complete_training(fighter)
                 self._spend_npc_points(fighter)
@@ -1535,7 +1724,7 @@ class GameState:
                 self._move_npc_toward(fighter, self.rooms["stable"])
                 continue
 
-            if location is self.rooms["gallery"] and self.live_bout is not None:
+            if location is self.rooms["gallery"] and self.bout_queue:
                 self._npc_consider_wager(fighter)
                 continue
 
@@ -1554,27 +1743,24 @@ class GameState:
             if other is not fighter
         ]
         roster_level = round(sum(peers) / len(peers)) if peers else 1
-        if fighter.progression.level < roster_level:
+        profile = personality_profile(fighter.personality)
+        # Aspirations bias the destination without overriding immediate needs.
+        if fighter.aspiration == "legend" and randint(1, 100) <= 28:
+            key = "arena_gate"
+        elif fighter.aspiration == "freedom" and fighter.inventory.money < self.freedom_cost(fighter):
+            key = "market"
+        elif fighter.aspiration == "survival" and fighter.current_health < fighter.max_health * .65:
+            key = "infirmary"
+        elif fighter.aspiration == "mastery" and randint(1, 100) <= 24:
+            key = "training"
+        else:
+            key = None
+        if key is None and fighter.progression.level < roster_level:
             # A lagging gladiator knows it. Personality decides whether preparation
             # means practice first or seeking a fair opponent at the arena gate.
-            training_cutoff = {
-                "berserker": 60,
-                "cowardly": 80,
-                "opportunistic": 65,
-                "balanced": 72
-            }[fighter.personality]
-            if fighter.personality == "cowardly":
-                key = "training" if roll <= 55 else "gallery" if roll <= 85 else "arena_gate"
-            else:
-                key = "training" if roll <= training_cutoff else "arena_gate"
-        elif fighter.personality == "berserker":
-            key = "training" if roll <= 42 else "arena_gate" if roll <= 82 else "market"
-        elif fighter.personality == "cowardly":
-            key = "training" if roll <= 25 else "market" if roll <= 40 else "gallery" if roll <= 85 else "arena_gate"
-        elif fighter.personality == "opportunistic":
-            key = "market" if roll <= 38 else "arena_gate" if roll <= 70 else "training" if roll <= 90 else "gallery"
+            key = weighted_destination(profile.lagging_destinations, roll)
         else:
-            key = "training" if roll <= 35 else "arena_gate" if roll <= 65 else "market" if roll <= 82 else "gallery"
+            key = weighted_destination(profile.destinations, roll)
         can_afford_weapon = any(
             isinstance(item, Weapon)
             and item.value <= fighter.inventory.money
@@ -1589,18 +1775,21 @@ class GameState:
         return self.rooms[key]
 
     def _npc_consider_wager(self, fighter: Human) -> bool:
-        """Let an idle gallery spectator back a favorable live fighter."""
-        bout = self.live_bout
-        if bout is None or fighter.inventory.money <= 0:
+        """Let an idle gallery spectator evaluate the scheduled betting slate."""
+        available = [
+            bout for bout in self.bout_queue
+            if fighter not in (bout.first, bout.second)
+        ]
+        if self.live_bout is not None and fighter not in (
+            self.live_bout.first, self.live_bout.second
+        ) and getattr(self.live_bout, "engine", None) is not None:
+            if self.live_bout.engine.round_number == 0:
+                available.append(self.live_bout)
+        if not available or fighter.inventory.money <= 0:
             return False
-        existing = bout.wagers.get(fighter.id)
-        wager_drive = {
-            "berserker": 20,
-            "cowardly": 70,
-            "opportunistic": 55,
-            "balanced": 30
-        }[fighter.personality]
-        if existing is not None:
+        profile = personality_profile(fighter.personality)
+        wager_drive = profile.wager_drive
+        if any(fighter.id in bout.wagers for bout in available):
             wager_drive //= 2
         if randint(1, 100) > wager_drive:
             return False
@@ -1609,22 +1798,34 @@ class GameState:
             health = target.current_health * 100 // max(target.max_health, 1)
             return target.progression.level * 20 + equipment_rating(target) + health
 
-        first_score = prospect(bout.first)
-        second_score = prospect(bout.second)
-        target = bout.first if first_score >= second_score else bout.second
-        advantage = abs(first_score - second_score)
+        choices = []
+        for bout in available:
+            first_score = prospect(bout.first)
+            second_score = prospect(bout.second)
+            first_odds = bout.odds.get(bout.first.id, BettingOdds(1, 1))
+            second_odds = bout.odds.get(bout.second.id, BettingOdds(1, 1))
+            # Every spectator sees the posted price, but temperament decides
+            # whether safety or a lucrative underdog matters more.
+            first_value = first_score * (
+                100 + first_odds.numerator * profile.purse_weight / first_odds.denominator
+            )
+            second_value = second_score * (
+                100 + second_odds.numerator * profile.purse_weight / second_odds.denominator
+            )
+            target = bout.first if first_value >= second_value else bout.second
+            value = max(first_value, second_value)
+            choices.append((value, bout, target, abs(first_score - second_score)))
+        _, bout, target, advantage = max(choices, key=lambda option: option[0])
+        existing = bout.wagers.get(fighter.id)
         if existing is not None:
             if existing.fighter_id != target.id:
-                return False
-        elif fighter.personality == "cowardly" and advantage < 12:
+                backed = bout.first if existing.fighter_id == bout.first.id else bout.second
+                self.withdraw_wager(fighter, backed)
+                return True
+        elif advantage < profile.wager_min_advantage:
             return False
 
-        divisor, maximum = {
-            "berserker": (6, 5),
-            "cowardly": (5, 5),
-            "opportunistic": (4, 10),
-            "balanced": (5, 8)
-        }[fighter.personality]
+        divisor, maximum = profile.wager_divisor, profile.wager_maximum
         amount = min(maximum, max(1, fighter.inventory.money // divisor))
         self.place_wager(fighter, target, amount)
         return True
@@ -1658,6 +1859,7 @@ class GameState:
         candidates: list[tuple[int, Item, Armor_Slot | None]] = []
         current_weapon = fighter.inventory.main_weapon
         current_weapon_rating = current_weapon.damage + current_weapon.attack * 2
+        profile = personality_profile(fighter.personality)
         for item in self.catalog:
             if item.value > fighter.inventory.money:
                 continue
@@ -1665,6 +1867,16 @@ class GameState:
                 gain = item.damage + item.attack * 2 - current_weapon_rating
                 if gain > 0:
                     candidates.append((gain, item, None))
+                if (
+                    isinstance(item, (Knife, Dagger))
+                    and not fighter.inventory.main_weapon.two_handed
+                    and isinstance(fighter.inventory.off_hand_weapon, Fists)
+                    and profile.key in {
+                        "duelist", "opportunistic", "berserker", "showman", "tactician"
+                    }
+                ):
+                    offhand_gain = max(1, (item.damage + item.attack * 2) // 2)
+                    candidates.append((offhand_gain, item, WeaponSlot.OFF_HAND))
                 continue
             if isinstance(item, Shield) and current_weapon.two_handed:
                 continue
@@ -1689,9 +1901,26 @@ class GameState:
             ]
             if weapon_upgrades:
                 candidates = weapon_upgrades
+        # A clear main-hand upgrade takes precedence; dual wielding is an
+        # alternative when the existing weapon is already serviceable.
+        main_gains = [
+            gain for gain, item, slot in candidates
+            if isinstance(item, Weapon) and slot is None
+        ]
+        if main_gains:
+            candidates = [
+                candidate for candidate in candidates
+                if candidate[2] is None
+            ]
+        def purchase_score(candidate):
+            gain, item, _ = candidate
+            interest = profile.weapon_interest if isinstance(item, Weapon) else profile.armor_interest
+            savings_pressure = item.value * profile.thrift // 100
+            return gain * interest - savings_pressure
+
         _, prototype, armor_slot = max(
             candidates,
-            key=lambda candidate: (candidate[0], -candidate[1].value)
+            key=lambda candidate: (purchase_score(candidate), -candidate[1].value)
         )
         previous_ids = set(fighter.inventory.inventory)
         if not fighter.inventory.buy(prototype):
@@ -1701,7 +1930,9 @@ class GameState:
             item for item_id, item in fighter.inventory.inventory.items()
             if item_id not in previous_ids
         )
-        if isinstance(purchased, Weapon):
+        if isinstance(purchased, Weapon) and armor_slot == WeaponSlot.OFF_HAND:
+            fighter.inventory.equip_weapon(purchased, WeaponSlot.OFF_HAND)
+        elif isinstance(purchased, Weapon):
             if not isinstance(current_weapon, Fists):
                 fighter.inventory.unequip_weapon(WeaponSlot.MAIN_HAND)
             fighter.inventory.equip_weapon(purchased, WeaponSlot.MAIN_HAND)
@@ -1729,18 +1960,86 @@ class GameState:
             return 1.0
         return sum(member.progression.level for member in roster) / len(roster)
 
+    @staticmethod
+    def fighter_strength(fighter: Human) -> int:
+        """Estimate visible fighting strength for matchmaking and prize scaling."""
+        attributes = sum(fighter.stats.as_dict().values())
+        return fighter.progression.level * 12 + attributes * 2 + equipment_rating(fighter)
+
+    def matchup_closeness(self, first: Human, second: Human) -> float:
+        """Return zero for a mismatch and one for evenly matched gladiators."""
+        first_strength = self.fighter_strength(first)
+        second_strength = self.fighter_strength(second)
+        return 1.0 - abs(first_strength - second_strength) / max(
+            first_strength,
+            second_strength,
+            1
+        )
+
+    def streak_purse_growth(self) -> int:
+        """Scale newly posted bounty money with the strength of the stable."""
+        return max(4, round(4 + (self.average_stable_level - 1) * 2))
+
+    def bout_rewards(
+        self,
+        winner: Human,
+        loser: Human,
+        reason: str
+    ) -> tuple[int, int, int]:
+        """Return winner, loser, and close-match bonus before streak claims."""
+        stable_level = max(self.average_stable_level, 1.0)
+        winner_base = round(10 + stable_level * 4)
+        close_bonus = round((2 + stable_level) * self.matchup_closeness(winner, loser))
+        winner_reward = winner_base + close_bonus
+        loser_reward = max(2, round(winner_base / 4))
+        if reason == "yield":
+            loser_reward = max(1, loser_reward // 2)
+        if self.yearly_deaths >= LETHAL_YEAR_DEATH_THRESHOLD:
+            effective_level = max(
+                self.average_stable_level,
+                max(
+                    (fighter.progression.level for fighter in self.active_gladiators),
+                    default=self.average_stable_level
+                )
+            )
+            if winner.progression.level < effective_level:
+                winner_reward += 10
+            if loser.progression.level < effective_level:
+                loser_reward += 10
+        return winner_reward, loser_reward, close_bonus
+
     def training_experience(self, fighter: Human) -> int:
-        """Scale practice toward the roster average, with a small guaranteed award."""
-        level_difference = self.average_stable_level - fighter.progression.level
-        adjustment = (
-            ceil(level_difference * TRAINING_LEVEL_ADJUSTMENT)
-            if level_difference > 0
-            else floor(level_difference * TRAINING_LEVEL_ADJUSTMENT)
+        """Scale practice exponentially toward the roster benchmark."""
+        return self._scaled_experience(
+            fighter,
+            TRAINING_BASE_EXPERIENCE,
+            self._experience_benchmark(),
         )
-        return max(
-            1,
-            TRAINING_BASE_EXPERIENCE + adjustment
-        )
+
+    def _experience_benchmark(self) -> float:
+        benchmark = self.average_stable_level
+        if self.yearly_deaths >= LETHAL_YEAR_DEATH_THRESHOLD:
+            benchmark = max(
+                benchmark,
+                max((member.progression.level for member in self.active_gladiators), default=benchmark),
+            )
+        return benchmark
+
+    def _scaled_experience(self, fighter: Human, base: int, benchmark: float) -> int:
+        """Boost fighters below the benchmark and taper veterans above it."""
+        difference = benchmark - fighter.progression.level
+        if difference >= 1:
+            return max(1, base * (2 ** floor(difference)))
+        if difference <= -1:
+            return max(1, floor(base * (0.5 ** floor(-difference))))
+        return max(1, base)
+
+    @staticmethod
+    def _combat_experience(base: int, fighter: Human, opponent: Human) -> int:
+        """Reward underdogs for difficult opponents and taper safe victories."""
+        level_gap = opponent.progression.level - fighter.progression.level
+        multiplier = max(0.0, 1.0 + (0.25 * level_gap))
+        return max(1, floor(base * multiplier))
 
     def _complete_training(self, fighter: Human) -> TrainingResult:
         """Apply the one training action shared by player and NPC controllers."""
@@ -1788,7 +2087,7 @@ class GameState:
         ) and self.player in (actor, target):
             observation = Observation.NOTIFIED
         elif (
-            activity_type == ActivityType.WAGER_RESULT
+            activity_type in (ActivityType.WAGER_RESULT, ActivityType.WAGER_ODDS)
             and actor is self.player
             and player_location is not origin
         ):
@@ -1836,28 +2135,56 @@ class GameState:
         winner = result.winner
         loser = result.loser
         claimed_streak_purse = loser.streak_purse
+        legendary_death = (
+            result.reason == "death"
+            and loser.win_streak >= 10
+        )
+        if legendary_death:
+            # Capture the champion before applying the death's ordinary loss;
+            # the final bout is not part of the Hall record.
+            induct(loser, self, "died",
+                   f"Year {TimeKeeping.year()}, {TimeKeeping.season()}, turn {TimeKeeping.turn()}",
+                   winner.name)
+        elif result.reason == "death":
+            Name_Generator.release_name(loser.name)
+        winner_reward, loser_reward, close_match_bonus = self.bout_rewards(
+            winner,
+            loser,
+            result.reason
+        )
         winner.wins += 1
         loser.losses += 1
         winner.win_streak += 1
-        winner.streak_purse += STREAK_PURSE_PER_WIN
+        winner.streak_purse += self.streak_purse_growth()
         loser.win_streak = 0
         loser.streak_purse = 0
         result.streak_purse_award = claimed_streak_purse
         self._credit_completed_fight(winner)
         self._credit_completed_fight(loser)
 
-        winner_reward = 35 + claimed_streak_purse
-        loser_reward = 10 if result.reason != "yield" else 5
+        winner_reward += claimed_streak_purse
         winner.inventory.money += winner_reward
         loser.inventory.money += loser_reward
         winner.career_earnings += winner_reward
         loser.career_earnings += loser_reward
-        winner.progression.gain_exp(70)
-        loser.progression.gain_exp(30 if result.reason != "yield" else 15)
+        combat_benchmark = self._experience_benchmark()
+        winner_experience = self._combat_experience(
+            self._scaled_experience(winner, 70, combat_benchmark), loser, winner
+        )
+        loser_experience = self._combat_experience(
+            self._scaled_experience(
+            loser,
+            30 if result.reason != "yield" else 15,
+            combat_benchmark,
+            ), winner, loser
+        )
+        winner.progression.gain_exp(winner_experience)
+        loser.progression.gain_exp(loser_experience)
         self._adapt_npc(winner, result)
         self._adapt_npc(loser, result)
 
         if result.reason == "death":
+            self.yearly_deaths += 1
             winner.kills += 1
             if loser is self.player:
                 self.finished = True
@@ -1871,18 +2198,23 @@ class GameState:
         self._record(
             "match",
             f"{winner.name} defeated {loser.name} by {result.reason} in "
-            f"{result.rounds} rounds{purse_note}.",
+            f"{result.rounds} rounds{purse_note}. The close-match premium was "
+            f"{close_match_bonus} coins.",
             winner,
             loser
         )
         app_logger().info(
-            "Bout result winner=%s loser=%s reason=%s rounds=%s seed=%s streak_purse=%s",
+            "Bout result winner=%s loser=%s reason=%s rounds=%s seed=%s "
+            "streak_purse=%s close_bonus=%s winner_reward=%s loser_reward=%s",
             result.winner.name,
             result.loser.name,
             result.reason,
             result.rounds,
             result.seed,
-            claimed_streak_purse
+            claimed_streak_purse,
+            close_match_bonus,
+            winner_reward,
+            loser_reward
         )
         self._collect_dropped_weapon(winner)
         self._collect_dropped_weapon(loser)
@@ -1903,14 +2235,6 @@ class GameState:
 
     def _check_annual_quotas(self):
         for fighter in self.active_gladiators:
-            required = self.annual_fight_requirement(fighter)
-            commitment = self.annual_commitment_credit(fighter)
-            if fighter.annual_fights + commitment < required:
-                fighter.archive_eligible = False
-            elif fighter.annual_fights < required and commitment:
-                # The bout must later be completed. It cannot also count as a
-                # second fight in the new calendar year.
-                self.carried_annual_commitments.add(fighter.id)
             fighter.annual_fights = 0
             fighter.entry_season = 0
         self.challenge_refusals_this_year.clear()
@@ -1954,11 +2278,15 @@ class GameState:
     def _newcomer_chance(self) -> int:
         """Return the owner's curved recruitment chance for the current roster."""
         population = len(self.active_gladiators)
+        lethal_year_bonus = (
+            min(self.yearly_deaths * 10, 50)
+            if self.yearly_deaths >= LETHAL_YEAR_DEATH_THRESHOLD else 0
+        )
         if population > PREFERRED_STABLE_POPULATION:
-            return 1
+            return min(1 + lethal_year_bonus, 70)
 
         shortage = PREFERRED_STABLE_POPULATION - population
-        return min(NEWCOMER_BASE_CHANCE + 3 * shortage ** 2, 95)
+        return min(NEWCOMER_BASE_CHANCE + 3 * shortage ** 2 + lethal_year_bonus, 95)
 
     @staticmethod
     def _additional_newcomer_chance(population: int, arrivals: int) -> int:
@@ -1987,14 +2315,22 @@ class GameState:
         return arrivals
 
     def _spend_npc_points(self, fighter: Human):
-        preferred_stats = {
-            "berserker": Stat_Enum.STRENGTH,
-            "cowardly": Stat_Enum.FORTITUDE,
-            "opportunistic": Stat_Enum.DEXTERITY,
-            "balanced": Stat_Enum.AGILITY
-        }
         while fighter.progression.bonus_points > 0:
-            fighter.spend_stat_point(preferred_stats[fighter.personality])
+            fighter.spend_stat_point(self._next_development_stat(fighter))
+
+    @staticmethod
+    def _next_development_stat(fighter: Human) -> Stat_Enum:
+        """Choose the stat furthest behind this gladiator's individual build plan."""
+        priorities = fighter.development_priorities or personality_profile(
+            fighter.personality
+        ).stat_priorities
+        values = fighter.stats.as_dict()
+        weights = {
+            name: len(priorities) - rank
+            for rank, name in enumerate(priorities)
+        }
+        chosen = min(priorities, key=lambda name: values[name] / weights[name])
+        return Stat_Enum[chosen.upper()]
 
     def _adapt_npc(self, fighter: Human, result: CombatResult):
         """Spend NPC points using personality and recent bout evidence."""
@@ -2013,12 +2349,7 @@ class GameState:
         elif damage_taken >= fighter.max_health // 2:
             preferred = Stat_Enum.FORTITUDE
         else:
-            preferred = {
-                "berserker": Stat_Enum.STRENGTH,
-                "cowardly": Stat_Enum.AGILITY,
-                "opportunistic": Stat_Enum.DEXTERITY,
-                "balanced": Stat_Enum.FORTITUDE
-            }[fighter.personality]
+            preferred = self._next_development_stat(fighter)
 
         while fighter.progression.bonus_points > 0:
             fighter.spend_stat_point(preferred)
@@ -2027,14 +2358,30 @@ class GameState:
         """Let eligible NPCs purchase freedom, then consider an ordinary arrival."""
         for fighter in list(self.opponents):
             cost = self.freedom_cost(fighter)
+            profile = personality_profile(fighter.personality)
             buys_freedom = (
-                fighter.personality in ("cowardly", "opportunistic") and
-                fighter.inventory.money >= cost and
-                35 <= fighter.age < 50
+                profile.freedom_age is not None
+                and fighter.inventory.money >= cost
+                and profile.freedom_age <= fighter.age < 50
             )
+            if fighter.aspiration == "survival":
+                buys_freedom = buys_freedom and fighter.age >= 30
+            elif fighter.aspiration == "legend":
+                buys_freedom = False
             if buys_freedom:
+                if self.locations.location_of(fighter) is not self.rooms["hall"]:
+                    # Freedom is a ceremony, not a teleport.  The gladiator
+                    # must travel to the Hall of Legends before concluding
+                    # their career.
+                    self._move_npc_toward(fighter, self.rooms["hall"])
+                    continue
                 fighter.inventory.money -= cost
                 fighter.retired = True
+                if fighter.win_streak >= 7:
+                    induct(fighter, self, "purchased freedom",
+                           f"Year {TimeKeeping.year()}, {TimeKeeping.season()}, turn {TimeKeeping.turn()}")
+                else:
+                    Name_Generator.release_name(fighter.name)
                 TimeKeeping._unregister(fighter)
                 if self.locations.location_of(fighter) is not None:
                     self.locations.remove(fighter)
@@ -2043,21 +2390,23 @@ class GameState:
 
     def _process_birthdays(self, fighters: list[Human]):
         """Apply curved aging, annual retirement decisions, and natural mortality."""
-        retirement_chance = {
-            "berserker": 25,
-            "cowardly": 75,
-            "opportunistic": 60,
-            "balanced": 50
-        }
         for fighter in list(fighters):
             fighter.current_health = min(fighter.current_health, fighter.max_health)
 
             if (
                 fighter.controller == Controller_Type.AI
                 and fighter.age >= 50
-                and randint(1, 100) <= retirement_chance[fighter.personality]
+                and randint(1, 100) <= personality_profile(fighter.personality).retirement_chance
             ):
+                if self.locations.location_of(fighter) is not self.rooms["hall"]:
+                    self._move_npc_toward(fighter, self.rooms["hall"])
+                    continue
                 fighter.retired = True
+                if fighter.win_streak >= 7:
+                    induct(fighter, self, "retired",
+                           f"Year {TimeKeeping.year()}, {TimeKeeping.season()}, turn {TimeKeeping.turn()}")
+                else:
+                    Name_Generator.release_name(fighter.name)
                 TimeKeeping._unregister(fighter)
                 if self.locations.location_of(fighter) is not None:
                     self.locations.remove(fighter)
@@ -2070,6 +2419,7 @@ class GameState:
 
             mortality = fighter.natural_death_chance
             if mortality and randint(1, 100) <= mortality:
+                self.yearly_deaths += 1
                 fighter.take_damage(fighter.current_health)
                 if self.locations.location_of(fighter) is not None:
                     self.locations.remove(fighter)
@@ -2082,6 +2432,13 @@ class GameState:
                 )
 
     def _record(self, category: str, message: str, *fighters: Human):
+        entry = {
+            "year": TimeKeeping.year(), "season": str(TimeKeeping.season()),
+            "turn": TimeKeeping.turn(), "category": category, "message": message
+        }
+        self.story_log.append(entry)
+        with self.story_log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
         self.events.record(WorldEvent(
             TimeKeeping.year(),
             str(TimeKeeping.season()),
@@ -2090,3 +2447,13 @@ class GameState:
             message,
             [fighter.name for fighter in fighters]
         ))
+
+    def record_story(self, message: str, category: str = "story"):
+        """Append displayed narration to the current session transcript."""
+        entry = {
+            "year": TimeKeeping.year(), "season": str(TimeKeeping.season()),
+            "turn": TimeKeeping.turn(), "category": category, "message": message
+        }
+        self.story_log.append(entry)
+        with self.story_log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")

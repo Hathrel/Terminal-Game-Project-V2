@@ -3,11 +3,24 @@
 import unittest
 
 from entities import Human
-from equipment.materials import Bronze
-from equipment.weapons import Dagger
-from utils import Controller_Type, Name_Generator, Stat_Enum, WeaponSlot
+from equipment.armor import Helmet
+from equipment.materials import Bronze, Leather, Wood
+from equipment.weapons import Dagger, Fists, Knife
+from game.player_actions import equip_item
+from utils import Armor_Slot, Controller_Type, Name_Generator, Stat_Enum, WeaponSlot
 
 class FoundationTests(unittest.TestCase):
+    def test_wooden_knife_is_a_real_upgrade_over_fists(self):
+        knife = Knife("Knife", Wood())
+        fists = Fists()
+
+        self.assertGreater(knife.damage, fists.damage)
+        self.assertGreaterEqual(knife.attack, fists.attack)
+        self.assertGreater(
+            knife.damage + knife.attack * 2,
+            fists.damage + fists.attack * 2
+        )
+
     def test_fortitude_increase_cannot_resurrect_a_dead_fighter(self):
         fighter = Human("Fallen", 20, Controller_Type.AI)
         fighter.take_damage(fighter.current_health)
@@ -60,6 +73,25 @@ class FoundationTests(unittest.TestCase):
         self.assertIs(fighter.inventory.main_weapon, dagger)
         self.assertNotIn(dagger.id, fighter.inventory.inventory)
 
+    def test_broken_equipment_is_unequipped_and_cannot_be_reused(self):
+        fighter = Human("Fighter", 20, Controller_Type.PLAYER)
+        dagger = Dagger("Dagger", Bronze())
+        helmet = Helmet("Helmet", Leather())
+        fighter.inventory.add(dagger)
+        fighter.inventory.add(helmet)
+        fighter.inventory.equip_weapon(dagger, WeaponSlot.MAIN_HAND)
+        fighter.inventory.equip_armor(helmet, Armor_Slot.HEAD)
+
+        dagger.damage_item(dagger.max_durability)
+        helmet.damage_item(helmet.max_durability)
+
+        self.assertTrue(fighter.inventory.unequip_broken(dagger))
+        self.assertTrue(fighter.inventory.unequip_broken(helmet))
+        self.assertIsInstance(fighter.inventory.main_weapon, Fists)
+        self.assertIsNone(fighter.inventory.armor.head_slot)
+        self.assertFalse(equip_item(fighter, dagger))
+        self.assertFalse(equip_item(fighter, helmet))
+
     def test_health_caps_and_damage_never_goes_negative(self):
         fighter = Human("Fighter", 20, Controller_Type.PLAYER)
 
@@ -91,9 +123,12 @@ class FoundationTests(unittest.TestCase):
 
         self.assertEqual(len(names), 250)
         self.assertGreater(
-            len(Name_Generator.first_names) * len(Name_Generator.last_names),
-            5000
+            len(Name_Generator.praenomina)
+            * len(Name_Generator.nomina)
+            * len(Name_Generator.cognomina),
+            1_000_000
         )
+        self.assertTrue(all(len(name.split()) == 3 for name in names))
 
     def test_name_suggestion_does_not_reserve_an_abandoned_default(self):
         original_names = Name_Generator.used_names

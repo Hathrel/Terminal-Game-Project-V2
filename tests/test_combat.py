@@ -12,11 +12,12 @@ from combat import (
     NPCController,
     Personality
 )
+from equipment.armor import Chest, Feet, Hands, Helmet, Legs, ShieldArm, Shoulders
 from equipment.weapons import Fists
 from entities import Human
-from equipment.materials import Bronze
+from equipment.materials import Bronze, Steel, Wood
 from equipment.weapons import Dagger
-from utils import Controller_Type, WeaponSlot
+from utils import Armor_Slot, Controller_Type, WeaponSlot
 
 def create_fighter(name: str) -> Human:
     fighter = Human(name, 20, Controller_Type.AI)
@@ -26,6 +27,81 @@ def create_fighter(name: str) -> Human:
     return fighter
 
 class CombatTests(unittest.TestCase):
+    def test_body_armor_breaks_out_of_its_slot_after_absorbing_damage(self):
+        attacker = create_fighter("Attacker")
+        defender = create_fighter("Defender")
+        chest = Chest("Chest Armor", Bronze())
+        chest.current_durability = 1
+        defender.inventory.add(chest)
+        defender.inventory.equip_armor(chest, Armor_Slot.CHEST)
+        engine = CombatEngine(attacker, defender, seed=4)
+
+        with patch("combat.engine.random.randint", side_effect=[30, 100, 11]):
+            engine._attack(attacker, defender)
+
+        self.assertIn(chest.name, engine.events[0].equipment_broken)
+        self.assertIsNone(defender.inventory.armor.chest_slot)
+        self.assertIs(defender.inventory.get_inventory(chest.id), chest)
+
+    def test_armor_cannot_absorb_more_than_seventy_percent_of_a_strike(self):
+        attacker = create_fighter("Attacker")
+        defender = create_fighter("Defender")
+        for item_type, slot in (
+            (Helmet, Armor_Slot.HEAD),
+            (Shoulders, Armor_Slot.SHOULDERS),
+            (Chest, Armor_Slot.CHEST),
+            (Hands, Armor_Slot.HANDS),
+            (Legs, Armor_Slot.LEGS),
+            (Feet, Armor_Slot.FEET)
+        ):
+            item = item_type(item_type.__name__, Steel())
+            defender.inventory.add(item)
+            defender.inventory.equip_armor(item, slot)
+        engine = CombatEngine(attacker, defender, seed=4)
+
+        with patch("combat.engine.random.randint", side_effect=[30, 100, 11]):
+            engine._attack(attacker, defender)
+
+        event = engine.events[0]
+        self.assertEqual(event.raw_damage, 22)
+        self.assertEqual(event.armor_absorbed, 15)
+        self.assertEqual(event.damage, 7)
+
+    def test_weapon_breaks_out_of_its_slot_during_combat(self):
+        attacker = create_fighter("Attacker")
+        defender = create_fighter("Defender")
+        weapon = attacker.inventory.main_weapon
+        weapon.current_durability = 1
+        engine = CombatEngine(attacker, defender, seed=4)
+
+        with patch("combat.engine.random.randint", side_effect=[30, 100, 1]):
+            engine._attack(attacker, defender)
+
+        self.assertIn(weapon.name, engine.events[0].equipment_broken)
+        self.assertIsInstance(attacker.inventory.main_weapon, Fists)
+        self.assertIs(attacker.inventory.get_inventory(weapon.id), weapon)
+
+    def test_shield_breaks_out_of_its_slot_during_combat(self):
+        attacker = create_fighter("Attacker")
+        defender = create_fighter("Defender")
+        shield = ShieldArm("Shield", Wood())
+        shield.current_durability = 1
+        defender.inventory.add(shield)
+        defender.inventory.equip_armor(shield, Armor_Slot.SHIELD)
+        engine = CombatEngine(attacker, defender, seed=4)
+        defender.is_defending = True
+        engine._reactions[defender] = DefenseReaction.DODGE
+
+        with (
+            patch("combat.engine.random.randint", side_effect=[30, 100]),
+            patch.object(shield, "block", return_value=True)
+        ):
+            engine._attack(attacker, defender)
+
+        self.assertIn(shield.name, engine.events[0].equipment_broken)
+        self.assertIsNone(defender.inventory.armor.shield_slot)
+        self.assertIs(defender.inventory.get_inventory(shield.id), shield)
+
     def test_round_records_both_combatant_actions(self):
         first = create_fighter("First")
         second = create_fighter("Second")
@@ -136,13 +212,19 @@ class CombatTests(unittest.TestCase):
             CombatChoice(CombatAction.DEFEND, DefenseReaction.DODGE)
         )
 
+        self.assertIsInstance(attacker.inventory.main_weapon, Fists)
+        self.assertEqual(attacker.disarmed_weapon_id, dropped_weapon.id)
+        engine.resolve_round(
+            CombatChoice(CombatAction.DEFEND, DefenseReaction.RECOVER_WEAPON),
+            CombatChoice(CombatAction.DEFEND, DefenseReaction.DODGE)
+        )
         self.assertIs(attacker.inventory.main_weapon, dropped_weapon)
         self.assertIsNone(attacker.disarmed_weapon_id)
         recovery = next(
             action for action in engine.actions
             if action.actor is attacker and action.action == CombatAction.RECOVER_WEAPON
         )
-        self.assertEqual(recovery.weapon_name, dropped_weapon.name)
+        self.assertEqual(recovery.weapon_name, "")
 
     def test_counter_uses_one_half_sized_attack_roll(self):
         attacker = create_fighter("Attacker")

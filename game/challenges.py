@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from entities import Human
+from personalities import personality_profile
 from .equipment_assessment import equipment_gap
 
 
@@ -30,18 +31,11 @@ class ChallengeDecision:
 class ChallengeService:
     """Apply health, experience, and personality to voluntary challenges."""
 
-    EQUIPMENT_TOLERANCE = {
-        "berserker": 70,
-        "cowardly": 30,
-        "opportunistic": 50,
-        "balanced": 45
-    }
-
     @classmethod
     def is_reasonable_target(cls, challenger: Human, opponent: Human) -> bool:
         """Return whether the challenger would initiate this visible gear mismatch."""
         disadvantage = equipment_gap(opponent, challenger)
-        return disadvantage < cls.EQUIPMENT_TOLERANCE[challenger.personality]
+        return disadvantage < personality_profile(challenger.personality).equipment_tolerance
 
     @classmethod
     def consider(cls, challenger: Human, opponent: Human) -> ChallengeDecision:
@@ -53,31 +47,19 @@ class ChallengeService:
         # Positive means the challenger is visibly better equipped than the
         # fighter deciding whether to accept.
         gear_difference = equipment_gap(challenger, opponent)
-        equipment_tolerance = cls.EQUIPMENT_TOLERANCE[opponent.personality]
+        profile = personality_profile(opponent.personality)
 
-        if opponent.personality == "berserker":
-            if level_difference >= 4 or gear_difference >= equipment_tolerance:
-                return ChallengeDecision(False, ChallengeResponse.OUTMATCHED)
-            return ChallengeDecision(True, ChallengeResponse.EAGER)
-
-        if opponent.personality == "cowardly":
-            if health < 0.8:
-                return ChallengeDecision(False, ChallengeResponse.TOO_INJURED)
-            if level_difference >= 2 or gear_difference >= equipment_tolerance:
-                return ChallengeDecision(False, ChallengeResponse.OUTMATCHED)
-            return ChallengeDecision(True, ChallengeResponse.RELUCTANT)
-
-        if opponent.personality == "opportunistic":
-            if health < 0.5 and level_difference >= 0:
-                return ChallengeDecision(False, ChallengeResponse.TOO_INJURED)
-            if level_difference >= 3 or gear_difference >= equipment_tolerance:
-                return ChallengeDecision(False, ChallengeResponse.OUTMATCHED)
-            if level_difference < 0:
-                return ChallengeDecision(True, ChallengeResponse.EAGER)
-            return ChallengeDecision(True, ChallengeResponse.ACCEPTED)
-
-        if health < 0.5:
+        if health < profile.challenge_health and level_difference >= 0:
             return ChallengeDecision(False, ChallengeResponse.TOO_INJURED)
-        if level_difference >= 3 or gear_difference >= equipment_tolerance:
+        if (
+            level_difference >= profile.level_tolerance
+            or gear_difference >= profile.equipment_tolerance
+        ):
             return ChallengeDecision(False, ChallengeResponse.OUTMATCHED)
+        if profile.challenge_tone == "eager" or (
+            profile.eager_with_advantage and level_difference < 0
+        ):
+            return ChallengeDecision(True, ChallengeResponse.EAGER)
+        if profile.challenge_tone == "reluctant":
+            return ChallengeDecision(True, ChallengeResponse.RELUCTANT)
         return ChallengeDecision(True, ChallengeResponse.ACCEPTED)

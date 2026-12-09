@@ -14,7 +14,7 @@ from equipment.materials import Bronze, Iron, Leather, Steel, Wood
 from equipment.weapons import Dagger, Fists, Knife, OneHandedMace, OneHandedSword, Spear, TwoHandedMace, TwoHandedSword
 from utils import Armor_Slot, Controller_Type, Name_Generator, WeaponSlot
 from world import TimeKeeping
-from .bouts import ActiveBout, BoutWager, ScheduledBout
+from .bouts import ActiveBout, BettingOdds, BoutWager, ScheduledBout
 from .events import EventLog, WorldEvent
 from .game_state import ArenaSands, GameState, PERSONALITY_MAP, STREAK_PURSE_PER_WIN
 from .logging_config import app_logger
@@ -63,6 +63,7 @@ def save_game(game: GameState, path: str | Path):
         "gladiators": [_serialize_human(fighter, game) for fighter in game.gladiators],
         "events": [event.as_dict() for event in game.events.events],
         "finished": game.finished,
+        "yearly_deaths": game.yearly_deaths,
         "challenge_cooldowns": [
             {
                 "challenger_id": str(challenger_id),
@@ -100,7 +101,22 @@ def save_game(game: GameState, path: str | Path):
                 "called": bout.called,
                 "organizer_bout": bout.organizer_bout,
                 "called_at": bout.called_at,
-                "report_deadline": bout.report_deadline
+                "report_deadline": bout.report_deadline,
+                "wagers": [
+                    {
+                        "bettor_id": str(bettor_id),
+                        "fighter_id": str(wager.fighter_id),
+                        "amount": wager.amount
+                    }
+                    for bettor_id, wager in bout.wagers.items()
+                ],
+                "odds": {
+                    str(fighter_id): {
+                        "numerator": odds.numerator,
+                        "denominator": odds.denominator
+                    }
+                    for fighter_id, odds in bout.odds.items()
+                }
             }
             for bout in game.bout_queue
         ],
@@ -172,6 +188,7 @@ def load_game(path: str | Path) -> GameState:
     game.events = EventLog()
     for event_data in data.get("events", []):
         game.events.record(WorldEvent(**event_data))
+    game.yearly_deaths = data.get("yearly_deaths", 0)
 
     fighters_by_id = {str(fighter.id): fighter for fighter in gladiators}
     game.challenge_cooldowns = {
@@ -206,14 +223,28 @@ def load_game(path: str | Path) -> GameState:
         if called and called_at is None:
             called_at = game._world_turn_number()
             report_deadline = called_at + 2
+        first = fighters_by_id[bout_data["first_id"]]
+        second = fighters_by_id[bout_data["second_id"]]
         game.bout_queue.append(ScheduledBout(
-            first=fighters_by_id[bout_data["first_id"]],
-            second=fighters_by_id[bout_data["second_id"]],
+            first=first,
+            second=second,
             player_bout=bout_data.get("player_bout", False),
             called=called,
             organizer_bout=bout_data.get("organizer_bout", False),
             called_at=called_at,
-            report_deadline=report_deadline
+            report_deadline=report_deadline,
+            wagers={
+                UUID(wager_data["bettor_id"]): BoutWager(
+                    UUID(wager_data["fighter_id"]), wager_data["amount"]
+                )
+                for wager_data in bout_data.get("wagers", [])
+            },
+            odds={
+                UUID(fighter_id): BettingOdds(
+                    odds_data["numerator"], odds_data["denominator"]
+                )
+                for fighter_id, odds_data in bout_data.get("odds", {}).items()
+            } or game._opening_odds(first, second)
         ))
 
     arena_master = data.get("arena_master")
@@ -263,7 +294,13 @@ def load_game(path: str | Path) -> GameState:
                     UUID(wager_data["fighter_id"]), wager_data["amount"]
                 )
                 for wager_data in active_data.get("wagers", [])
-            }
+            },
+            odds={
+                UUID(fighter_id): BettingOdds(
+                    odds_data["numerator"], odds_data["denominator"]
+                )
+                for fighter_id, odds_data in active_data.get("odds", {}).items()
+            } or game._opening_odds(first, second)
         )
         sands = game.rooms["sands"]
         assert isinstance(sands, ArenaSands)
@@ -304,6 +341,13 @@ def _serialize_active_bout(game: GameState) -> dict | None:
             }
             for bettor_id, wager in bout.wagers.items()
         ],
+        "odds": {
+            str(fighter_id): {
+                "numerator": odds.numerator,
+                "denominator": odds.denominator
+            }
+            for fighter_id, odds in bout.odds.items()
+        },
         "events": [_serialize_attack(event) for event in bout.engine.events],
         "actions": [_serialize_action(event) for event in bout.engine.actions],
         "random_state": random.getstate()
@@ -410,6 +454,8 @@ def _serialize_human(fighter: Human, game: GameState) -> dict:
         "entry_season": fighter.entry_season,
         "controller": fighter.controller.name,
         "personality": fighter.personality,
+        "aspiration": fighter.aspiration,
+        "development_priorities": list(fighter.development_priorities),
         "stats": fighter.stats.as_dict(),
         "progression": {
             "level": fighter.progression.level,
@@ -440,7 +486,9 @@ def _deserialize_human(data: dict) -> Human:
         Controller_Type[data["controller"]],
         data["birth_season"],
         UUID(data["id"]),
-        data.get("personality", "balanced")
+        data.get("personality", "balanced"),
+        development_priorities=data.get("development_priorities"),
+        aspiration=data.get("aspiration", "glory")
     )
     fighter.entry_season = data.get("entry_season", data["birth_season"])
     fighter.stats.restore(data["stats"])

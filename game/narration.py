@@ -6,6 +6,7 @@ from combat import ActionEvent, AttackEvent, CombatAction, CombatChoice, CombatR
 from entities import Human
 from world import TimeKeeping
 from world.scenes import Direction, Scene
+from .hall_of_legends import records
 from .activities import ActivityType, Observation, WorldActivity
 from .challenges import ChallengeDecision, ChallengeResponse
 
@@ -116,6 +117,19 @@ class WorldNarrator:
     def room(cls, game, scene: Scene) -> str:
         """Describe one room, its people, atmosphere, and reachable neighbors."""
         paragraphs = [scene.description or "Bare walls enclose this quiet part of the arena."]
+        if scene is game.rooms.get("hall"):
+            legends = records()
+            if legends:
+                inscriptions = []
+                for entry in legends:
+                    base = f"{entry['name']}, age {entry.get('age', '?')}, {entry.get('wins', 0)}-{entry.get('losses', 0)}"
+                    if entry.get("outcome") == "died":
+                        inscriptions.append(f"{base}, died {entry.get('date', 'date unrecorded')}; killed by {entry.get('killed_by', 'unknown')}")
+                    else:
+                        inscriptions.append(f"{base}, {entry.get('outcome', 'career concluded')} {entry.get('date', 'date unrecorded')}")
+                paragraphs.append("The bronze record lists: " + "; ".join(inscriptions) + ".")
+            else:
+                paragraphs.append("The bronze plaques are unmarked. No champion has yet earned a place here.")
 
         season_detail = cls.SEASON_DETAILS.get(str(TimeKeeping.season()))
         if season_detail is not None and scene in (
@@ -423,6 +437,8 @@ class WorldNarrator:
             line = descriptions[detail % len(descriptions)] + f" for {event.damage} damage"
             if event.armor_absorbed:
                 line += f" after armor turns aside {event.armor_absorbed}"
+                if event.attack_roll >= 27:
+                    line += "; the impact caves into the protection with a crushing force"
             if event.attack_roll == 30:
                 line = "With perfect timing, " + line
             lines.append(line + ".")
@@ -450,9 +466,9 @@ class WorldNarrator:
 
         for item_name in event.equipment_broken:
             breaks = (
-                f"With a sharp snap, {item_name} breaks during the exchange.",
-                f"{item_name} gives way at last, scattering fragments across the sand.",
-                f"A dry crack cuts through the crowd: {item_name} has broken."
+                f"With a sharp snap, {item_name} breaks and is cast aside as useless.",
+                f"{item_name} gives way at last; what remains is pulled clear of the fight.",
+                f"A dry crack cuts through the crowd: {item_name} has broken and leaves its slot."
             )
             lines.append(breaks[(detail + len(item_name)) % len(breaks)])
         return lines
@@ -462,9 +478,9 @@ class WorldNarrator:
         """Describe how the arena receives a completed result."""
         if result.reason == "death":
             outcomes = (
-                f"{result.loser.name} does not rise. For one breath the arena falls quiet; then the stands erupt for {result.winner.name}.",
-                f"Blood darkens the sand beneath {result.loser.name}. The official does not need to kneel before lifting {result.winner.name}'s arm.",
-                f"The attendants stop at the gate. They can see what the crowd can see: {result.loser.name} is dead, and {result.winner.name} remains."
+                f"{result.loser.name} is dead—the killing blow belongs to {result.winner.name}. For one breath the arena falls quiet; then the stands erupt.",
+                f"Blood darkens the sand beneath {result.loser.name}; {result.winner.name} has killed them. The official lifts the victor's arm.",
+                f"The attendants stop at the gate. {result.loser.name} has been killed, and {result.winner.name} alone leaves the sands alive."
             )
         elif result.reason == "knockout":
             outcomes = (
@@ -524,6 +540,38 @@ class WorldNarrator:
             "balanced": (
                 "Their breathing is controlled and their guard economical. Nothing in their "
                 "posture is wasted or offered freely."
+            ),
+            "duelist": (
+                "They stand at an exact fighting distance even here, eyes tracing the shortest "
+                "line between their weapon and yours."
+            ),
+            "tactician": (
+                "Their gaze keeps moving between your feet, the nearby walls, and every loose "
+                "object which might alter a fight."
+            ),
+            "sentinel": (
+                "They settle behind a compact guard as naturally as another person might fold "
+                "their arms. Drawing them out would be work."
+            ),
+            "showman": (
+                "Even at rest they hold themselves for an audience, every turn and smile a little "
+                "larger than the room requires."
+            ),
+            "survivor": (
+                "Old repairs cover their gear, each placed with care. They watch danger without "
+                "shame and keep a clear path away from it."
+            ),
+            "aspirant": (
+                "Fresh calluses and a relentlessly corrected stance speak of someone determined "
+                "to become better faster than time permits."
+            ),
+            "gambler": (
+                "They look you over with the private concentration of someone calculating a wager "
+                "whose odds only they can see."
+            ),
+            "stoic": (
+                "Pain, noise, and scrutiny find no purchase in their expression. Their stillness "
+                "feels less like calm than a decision."
             )
         }
         armor = [item.name for item in fighter.inventory.armor.equipped]
@@ -542,10 +590,39 @@ class WorldNarrator:
             f"They appear {condition} and are {fighter.age_condition}. "
             f"{temperaments.get(fighter.personality, temperaments['balanced'])}\n\n"
             f"{experience}\n\n"
-            f"Condition: {fighter.current_health}/{fighter.max_health} health | "
+            f"Condition: {condition}; maximum health {fighter.max_health} | "
             f"Level {fighter.progression.level} | "
             f"Record: {fighter.wins}-{fighter.losses}, {fighter.kills} kills | "
             f"Current streak: {fighter.win_streak} | Streak purse: {fighter.streak_purse} coins"
+        )
+
+    @classmethod
+    def bout_fighter(cls, fighter: Human, opponent: Human) -> str:
+        """Describe a fighter from the gallery without exposing combat numbers."""
+        own = fighter.current_health / max(fighter.max_health, 1)
+        other = opponent.current_health / max(opponent.max_health, 1)
+        gap = own - other
+        if own >= .85:
+            state = "moving cleanly, with little visible distress"
+        elif own >= .55:
+            state = "showing signs of the bout, but still moving with purpose"
+        elif own >= .3:
+            state = "visibly hurt, their movement growing guarded and deliberate"
+        else:
+            state = "badly compromised, favoring an injury and fighting to remain upright"
+        if gap >= .25:
+            comparison = "They appear substantially fresher than their opponent."
+        elif gap >= .1:
+            comparison = "They look somewhat fresher than the fighter opposite them."
+        elif gap <= -.25:
+            comparison = "They appear substantially more spent than their opponent."
+        elif gap <= -.1:
+            comparison = "They look somewhat more spent than the fighter opposite them."
+        else:
+            comparison = "Neither fighter has a clear physical advantage from the stands."
+        return (
+            f"From the stands, {fighter.name} is {state}. {comparison} "
+            "The distance and shouting hide the finer details."
         )
 
     @classmethod
@@ -756,6 +833,46 @@ class WorldNarrator:
                     "No single trick survives every opponent. That is why I keep learning.",
                     "Courage without judgment is only another way to fall down.",
                     "A measured fighter still strikes hard. They simply know why they are striking."
+                ),
+                "duelist": (
+                    "One clean opening is worth ten wild swings. I can wait for mine.",
+                    "A weapon is a question. Footwork decides who gets to answer it.",
+                    "The finest victory is the one your opponent understands a heartbeat too late."
+                ),
+                "tactician": (
+                    "A bout begins before the gate rises. By then I want most of my decisions made.",
+                    "Watch where a fighter retreats. That is where they believe safety lives.",
+                    "Strength matters. Knowing where that strength will land matters more."
+                ),
+                "sentinel": (
+                    "Let them spend their fury against a guard that does not move.",
+                    "Patience makes armor of more than bronze.",
+                    "I do not need every opening. I need the one they cannot close."
+                ),
+                "showman": (
+                    "A victory no one remembers is only half a victory.",
+                    "The crowd pays for a story. I intend to leave them shouting mine.",
+                    "If the sands demand blood, at least make the blow worth watching."
+                ),
+                "survivor": (
+                    "The dead are full of principles. I prefer plans that still breathe tomorrow.",
+                    "Every scar is a debt I refuse to pay twice.",
+                    "Freedom belongs to the fighter who knows which risks are unnecessary."
+                ),
+                "aspirant": (
+                    "I was worse yesterday. That is the only opponent I must defeat every morning.",
+                    "Give me another season and they will stop calling my victories surprising.",
+                    "There is always another drill between me and the fighter I mean to become."
+                ),
+                "gambler": (
+                    "Every fighter has odds. Most simply dislike hearing the number.",
+                    "The trick is not avoiding risk. It is being paid properly for accepting it.",
+                    "Coin remembers good judgment long after a crowd forgets your name."
+                ),
+                "stoic": (
+                    "Pain speaks loudly because it has little worth saying.",
+                    "Do the work. Endure the answer. Begin again.",
+                    "The crowd may have my blood. It does not get my composure."
                 )
             }
             tell = cls._variant(tells.get(fighter.personality, tells["balanced"]), fighter.id, "conversation tell")
@@ -1201,6 +1318,25 @@ class WorldNarrator:
                 f"{actor} adds {activity.amount} coins beside {target}'s mark on the betting slate. {activity.detail} coins now ride on the result.",
                 f"With one last look at the sands, {actor} puts {activity.amount} coins on {target}, raising the wager to {activity.detail}."
             ), "gallery wager")]
+        if kind == ActivityType.WAGER_WITHDRAWN:
+            return [pick((
+                f"{actor} scratches their mark from the slate and takes back {activity.amount} coins from the wager on {target}.",
+                f"The bookmaker returns {activity.amount} coins to {actor} and strikes out the wager on {target}.",
+                f"{actor} reconsiders, withdraws the bet on {target}, and gathers up {activity.amount} coins."
+            ), "withdrawn wager")]
+        if kind == ActivityType.WAGER_ODDS:
+            old, new = (activity.detail.split("|", 1) + [activity.detail])[:2]
+            if activity.observation == Observation.NOTIFIED:
+                return [pick((
+                    f"A bookmaker's runner finds {actor}: the odds on {target} have moved from {old} to {new}. The {activity.amount}-coin stake may still be withdrawn in the gallery.",
+                    f"A gallery clerk brings word that {target}'s price shifted from {old} to {new}. {actor}'s wager remains open to withdrawal until the bout begins.",
+                    f"The betting board sends a runner to {actor}. {target} now stands at {new}, moved from {old}; the existing stake is not yet locked."
+                ), "distant odds notice")]
+            return [pick((
+                f"The bookmaker calls out a change: {target} moves from {old} to {new}. {actor}'s existing wager can still be withdrawn.",
+                f"Chalk scrapes across the slate as {target}'s odds shift from {old} to {new}.",
+                f"A clerk updates {target} from {old} to {new} and points the change out to {actor}."
+            ), "present odds notice")]
         if kind == ActivityType.WAGER_RESULT:
             if activity.observation == Observation.NOTIFIED:
                 if activity.detail == "won":
@@ -1349,6 +1485,46 @@ class WorldNarrator:
                 "checks each strap and buckle with practiced care",
                 "oils a weapon in slow, economical strokes",
                 "sets their gear in order before sitting down"
+            ),
+            "duelist": (
+                "practices the same precise draw until the scabbard makes no sound",
+                "marks fighting distance against the floor with one bare heel",
+                "polishes a blade while studying its reflection rather than the metal"
+            ),
+            "tactician": (
+                "quietly maps the room's movement from pallet to pallet",
+                "rearranges a few pebbles into opposing formations",
+                "watches hands, doorways, and conversations in equal measure"
+            ),
+            "sentinel": (
+                "checks every armor fastening twice before relaxing",
+                "sits with a shield close enough to take up in one motion",
+                "endures the stable's jostling without surrendering an inch of space"
+            ),
+            "showman": (
+                "retells a finishing blow to an audience that has heard it before",
+                "turns a simple stretch into something fit for the arena rail",
+                "laughs loudly enough to invite the whole stable into the joke"
+            ),
+            "survivor": (
+                "mends a worn strap instead of paying to replace it",
+                "counts bandages and water skins before settling down",
+                "keeps boots, coin, and a clear route to the door within reach"
+            ),
+            "aspirant": (
+                "repeats an instructor's correction under their breath",
+                "works a grip-strength stone long after their hands begin to shake",
+                "studies a veteran's stance whenever the veteran looks away"
+            ),
+            "gambler": (
+                "rolls knucklebones across a footchest and records the result",
+                "trades quiet predictions about the next arena card",
+                "weighs a coin across their knuckles while listening for useful news"
+            ),
+            "stoic": (
+                "sharpens a weapon through the noise without once looking up",
+                "sits motionless while an old bruise darkens beneath the skin",
+                "accepts the stable's discomfort as though it were weather"
             )
         }
         options = actions.get(fighter.personality, ("waits in watchful silence",))
@@ -1359,7 +1535,11 @@ class WorldNarrator:
     def _activity_challenge_answer(cls, activity: WorldActivity, pick) -> str:
         target = activity.target
         if target is None:
-            return "No one answers the challenge."
+            return pick((
+                "No one answers the challenge; the invitation dies in the noise.",
+                "The challenge hangs unanswered while the stable returns to its business.",
+                "No gladiator steps forward to answer the call."
+            ), "unanswered challenge")
         if activity.detail == "awaiting_player":
             prompts = (
                 f"{target.name}, the choice is yours. Type 'accept {activity.actor.name}' or "
@@ -1373,7 +1553,11 @@ class WorldNarrator:
         try:
             response = ChallengeResponse(activity.detail)
         except ValueError:
-            return f"{target.name} gives no answer."
+            return pick((
+                f"{target.name} gives no answer.",
+                f"{target.name} hears the challenge and lets silence answer.",
+                f"No response comes from {target.name}; the matter remains unsettled."
+            ), "ambiguous challenge")
         return cls._challenge_reply(target, response, "observed challenge")
 
     @classmethod
@@ -1466,6 +1650,46 @@ class WorldNarrator:
                 f"{name} checks their breathing and footing before giving the answer.",
                 f"Neither pride nor fear hurries {name}; the decision arrives measured and complete.",
                 f"{name}'s hands remain loose and ready, their posture betraying no wasted motion."
+            ),
+            "duelist": (
+                f"{name} measures the distance between both weapon hands before giving the answer.",
+                f"A small shift of {name}'s feet places them at an exact imagined measure.",
+                f"{name}'s eyes settle on the challenger's grip and remain there."
+            ),
+            "tactician": (
+                f"Before answering, {name} glances toward the schedule, the exits, and every witness.",
+                f"{name} asks two precise questions about timing before committing.",
+                f"The silence is calculation; {name} appears to test several outcomes before choosing one."
+            ),
+            "sentinel": (
+                f"{name} tightens a shield strap before allowing the decision to become words.",
+                f"The answer comes from behind {name}'s habitual, compact guard.",
+                f"{name} gives no ground while considering the offer."
+            ),
+            "showman": (
+                f"{name} pitches the answer so everyone nearby can carry it elsewhere.",
+                f"A nearby audience seems to matter almost as much to {name} as the challenger.",
+                f"{name} lets the pause grow dramatic before breaking it with a grin."
+            ),
+            "survivor": (
+                f"{name} tests every old injury before deciding what risk remains tolerable.",
+                f"The answer follows a careful inventory of guards, wounds, and escape routes.",
+                f"{name} checks the fit of their armor as though survival were a practiced ritual."
+            ),
+            "aspirant": (
+                f"{name} looks briefly toward the training yard, as though measuring this against another lesson.",
+                f"The challenge puts equal parts hunger and concentration into {name}'s expression.",
+                f"{name} straightens into a stance recently practiced a thousand times."
+            ),
+            "gambler": (
+                f"{name}'s thumb rubs a coin while their eyes price every visible advantage.",
+                f"The decision arrives with the air of a wager whose value only {name} understands.",
+                f"{name} studies the posted purse before looking back at the challenger."
+            ),
+            "stoic": (
+                f"Neither the offer nor the watching room changes {name}'s expression.",
+                f"{name} receives the challenge as calmly as an order for morning drill.",
+                f"The answer is quiet, final, and stripped of every unnecessary gesture."
             )
         }
         return f"{reply} {cls._variant(tells.get(opponent.personality, tells['balanced']), opponent.id, response.value, context, 'tell')}"

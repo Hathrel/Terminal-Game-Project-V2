@@ -24,12 +24,19 @@ class PlayerRound:
 class PlayerBoutSession:
     """Own a live player bout while leaving input and drawing to the interface."""
 
-    def __init__(self, game: GameState, opponent, seed: int | None = None):
+    def __init__(self, game: GameState, opponent, seed: int | None = None, scheduled=None):
         self.game = game
         self.player = game.player
         self.opponent = opponent
         self.engine = CombatEngine(self.player, opponent, seed)
-        self.bout = PlayerBout(self.engine)
+        self.bout = PlayerBout(
+            self.engine,
+            wagers=scheduled.wagers if scheduled is not None else {},
+            odds=(
+                scheduled.odds if scheduled is not None
+                else game._opening_odds(self.player, opponent)
+            )
+        )
         self.game.player_bout = self.bout
         self.npc = NPCController(PERSONALITY_MAP[opponent.personality])
         self.world_turns = 0
@@ -73,7 +80,7 @@ class PlayerBoutSession:
         game.locations.move(game.player, Direction.NORTH)
         game.locations.move(opponent, Direction.NORTH)
         app_logger().info("Player bout entered sands player=%s opponent=%s", game.player.name, opponent.name)
-        return cls(game, opponent, seed)
+        return cls(game, opponent, seed, scheduled)
 
     @property
     def complete(self) -> bool:

@@ -1,0 +1,121 @@
+[
+  {
+    "id": "e0ecb70b-62a8-46c1-a855-78109cd54e0a",
+    "name": "Maximus Decimus Meridius",
+    "age": 33,
+    "wins": 27,
+    "losses": 0,
+    "outcome": "purchased freedom",
+    "date": "Year 96, Ver, turn 18",
+    "killed_by": null,
+    "fighter": {
+      "id": "e0ecb70b-62a8-46c1-a855-78109cd54e0a",
+      "name": "Maximus Decimus Meridius",
+      "age": 33,
+      "birth_season": 0,
+      "entry_season": 0,
+      "controller": "PLAYER",
+      "personality": "balanced",
+      "aspiration": "glory",
+      "development_priorities": [],
+      "stats": {
+        "strength": 1,
+        "dexterity": 4,
+        "agility": 1,
+        "fortitude": 3,
+        "luck": 2
+      },
+      "progression": {
+        "level": 13,
+        "experience": 152,
+        "bonus_points": 0
+      },
+      "current_health": 111,
+      "dead": false,
+      "conscious": true,
+      "wins": 27,
+      "losses": 0,
+      "kills": 5,
+      "win_streak": 27,
+      "streak_purse": 372,
+      "career_earnings": 1411,
+      "annual_fights": 1,
+      "archive_eligible": true,
+      "retired": true,
+      "disarmed_weapon_id": null,
+      "inventory": {
+        "money": 83,
+        "carried": [],
+        "weapons": {
+          "main": {
+            "id": "c99d2d52-3117-4fb8-9ccc-ab3877428b2b",
+            "type": "OneHandedSword",
+            "name": "Longsword",
+            "material": "Steel",
+            "current_durability": 44,
+            "max_durability": 50
+          }
+        },
+        "armor": {
+          "HEAD": {
+            "id": "a90e8c87-3d84-4d7c-9dea-0e40aba5492a",
+            "type": "Helmet",
+            "name": "Helmet",
+            "material": "Steel",
+            "current_durability": 21,
+            "max_durability": 25
+          },
+          "SHOULDERS": {
+            "id": "66b695b1-be01-4ff8-ab3f-7107bf9463f0",
+            "type": "Shoulders",
+            "name": "Pauldrons",
+            "material": "Steel",
+            "current_durability": 20,
+            "max_durability": 25
+          },
+          "CHEST": {
+            "id": "9090eb3a-f042-4529-83d0-ec7f9ea5e990",
+            "type": "Chest",
+            "name": "Chest Armor",
+            "material": "Steel",
+            "current_durability": 45,
+            "max_durability": 50
+          },
+          "HANDS": {
+            "id": "655ebd3e-b5f7-4c98-9c86-495922ef10bf",
+            "type": "Hands",
+            "name": "Gloves",
+            "material": "Steel",
+            "current_durability": 9,
+            "max_durability": 12
+          },
+          "LEGS": {
+            "id": "6907441d-04f8-4b9a-bed1-8f5634ea60fb",
+            "type": "Legs",
+            "name": "Leg Armor",
+            "material": "Bronze",
+            "current_durability": 17,
+            "max_durability": 30
+          },
+          "FEET": {
+            "id": "c353beed-ab59-4d16-8190-d933c90f8ae8",
+            "type": "Feet",
+            "name": "Boots",
+            "material": "Steel",
+            "current_durability": 7,
+            "max_durability": 12
+          },
+          "SHIELD": {
+            "id": "e4357c8f-ab64-493b-8768-6d0723a44ba6",
+            "type": "ShieldArm",
+            "name": "Shield",
+            "material": "Bronze",
+            "current_durability": 40,
+            "max_durability": 40
+          }
+        }
+      },
+      "location": "hall"
+    }
+  }
+]

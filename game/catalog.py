@@ -36,7 +36,32 @@ ARMOR_TYPES = (
 )
 
 DEFAULT_MARKET_STOCK = 32
+RARE_HIGH_TIER_CHANCE = 0.03
 _MARKET_RANDOM = Random()
+
+MATERIAL_TIERS = {
+    Wood: 0,
+    Leather: 0,
+    Iron: 1,
+    Bronze: 2,
+    Steel: 3
+}
+
+
+def equipment_tier(item: Item) -> int:
+    """Return the market tier represented by an item's material."""
+    return MATERIAL_TIERS[type(item.material)]
+
+
+def market_tier_for_level(stable_level: float) -> int:
+    """Unlock better ordinary stock as the stable itself becomes stronger."""
+    if stable_level >= 8:
+        return 3
+    if stable_level >= 5:
+        return 2
+    if stable_level >= 3:
+        return 1
+    return 0
 
 def create_catalog() -> list[Item]:
     """Return every sensible equipment and material combination in price order."""
@@ -59,18 +84,19 @@ def create_catalog() -> list[Item]:
 def create_market_stock(
     catalog: list[Item],
     size: int = DEFAULT_MARKET_STOCK,
-    randomizer: Random = _MARKET_RANDOM
+    randomizer: Random = _MARKET_RANDOM,
+    stable_level: float = 1.0
 ) -> list[Item]:
-    """Draw distinct offers and extra copies of ordinary equipment."""
+    """Draw stock appropriate to the stable, with a rare distant-tier find."""
     if size <= 0 or not catalog:
         return []
-    weapons = [item for item in catalog if isinstance(item, Weapon)]
-    armor = [item for item in catalog if not isinstance(item, Weapon)]
-    steel_armor = [item for item in armor if isinstance(item.material, Steel)]
-    ordinary_armor = [item for item in armor if not isinstance(item.material, Steel)]
-    # Keep the strongest armor scarce even with more offers on the racks.
-    armor = ordinary_armor + randomizer.sample(steel_armor, min(2, len(steel_armor)))
-    stock_size = min(size - size // 4, len(weapons) + len(armor))
+    ordinary_tier = market_tier_for_level(stable_level)
+    eligible = [item for item in catalog if equipment_tier(item) <= ordinary_tier]
+    if not eligible:
+        return []
+    weapons = [item for item in eligible if isinstance(item, Weapon)]
+    armor = [item for item in eligible if not isinstance(item, Weapon)]
+    stock_size = min(size - size // 4, len(eligible))
     weapon_count = min(len(weapons), max(1, stock_size // 2))
     armor_count = min(len(armor), stock_size - weapon_count)
     weapon_count = min(len(weapons), stock_size - armor_count)
@@ -90,6 +116,17 @@ def create_market_stock(
         weapon_count - len(selected_weapons)
     ))
     stock = selected_weapons + randomizer.sample(armor, armor_count)
-    repeatable = [item for item in stock if not isinstance(item.material, Steel)]
+
+    # An exceptional caravan can carry one item exactly two tiers beyond the
+    # normal pool. It is intentionally rare, and never becomes repeat stock.
+    rare_tier = ordinary_tier + 2
+    rare_candidates = [
+        item for item in catalog
+        if rare_tier <= 3 and equipment_tier(item) == rare_tier
+    ]
+    if rare_candidates and len(stock) < size and randomizer.random() < RARE_HIGH_TIER_CHANCE:
+        stock.append(randomizer.choice(rare_candidates))
+
+    repeatable = [item for item in stock if equipment_tier(item) <= ordinary_tier]
     stock.extend(randomizer.choices(repeatable or stock, k=size - len(stock)))
     return sorted((item.copy() for item in stock), key=lambda item: item.value)

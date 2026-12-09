@@ -86,20 +86,20 @@ class ArmorStand:
     @property
     def defense(self) -> int:
         """Return total defense from equipped armor and the shield."""
-        return sum(
-               item.defense
+        return round(sum(
+               item.scaled_defense
                for slot, _ in ARMOR_SLOT_MAP.values()
                if (item := getattr(self, slot)) is not None and not item.broken
-               )
+               ))
 
     @property
     def armor(self) -> int:
         """Return total armor protection from the six worn armor slots."""
-        return sum(
-                item.armor
+        return round(sum(
+                item.scaled_armor
                 for slot, _ in ARMOR_SLOT_MAP.values()
                 if isinstance(item := getattr(self, slot), Armor) and not item.broken
-                )
+                ))
 
     @property
     def equipped(self) -> tuple[Armor | Shield, ...]:
