@@ -23,7 +23,7 @@ class Progression:
 
     def __level_up(self):
         self.level += 1
-        if self.level % 3 == 0:
+        if self.level % 2 == 0:
             self._bonus_points += 1
 
     def gain_exp(self, amount: int, apply_luck: bool = True) -> int:

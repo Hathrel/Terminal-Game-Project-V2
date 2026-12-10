@@ -458,6 +458,7 @@ def _serialize_human(fighter: Human, game: GameState) -> dict:
         "development_priorities": list(fighter.development_priorities),
         "stats": fighter.stats.as_dict(),
         "progression": {
+            "stat_point_rate": 2,
             "level": fighter.progression.level,
             "experience": fighter.progression.current_experience,
             "bonus_points": fighter.progression.bonus_points
@@ -493,10 +494,14 @@ def _deserialize_human(data: dict) -> Human:
     fighter.entry_season = data.get("entry_season", data["birth_season"])
     fighter.stats.restore(data["stats"])
     progression = data["progression"]
+    bonus_points = progression["bonus_points"]
+    if progression.get("stat_point_rate") != 2:
+        level = max(1, progression["level"])
+        bonus_points += max(0, level // 2 - level // 3)
     fighter.progression.restore(
         progression["level"],
         progression["experience"],
-        progression["bonus_points"]
+        bonus_points
     )
     fighter.current_health = min(data["current_health"], fighter.max_health)
     fighter.conscious = data["conscious"] and fighter.alive
